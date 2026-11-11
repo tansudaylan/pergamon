@@ -917,7 +917,6 @@ def retr_dictpoplstarcomp( \
                                                                               dictpopl[strglimb][namepopllimbtotl]['masscompmoon'][dictindx[strglimb][strgbody][k][j]] / dictfact['msme'])
                         
                         # load component features into moon features
-                        ## temp the code crashed here once
                         for name in dictpopl[strglimb][namepopllimbtotl].keys():
                             dictpopl['moon'][namepoplmoontotl][name][indxmooncompstar[k][j]] = dictpopl[strglimb][namepopllimbtotl][name][dictindx[strglimb][strgbody][k][j]]
                         

@@ -173,6 +173,127 @@ def add_measured_host_features(catalog: pd.DataFrame, measurements: pd.DataFrame
     return result
 
 
+def add_energy_limited_loss_timescale(catalog: pd.DataFrame,
+                                      parameters: pd.DataFrame) -> pd.DataFrame:
+    """Estimate an envelope loss time only from sourced, explicit model inputs."""
+
+    required_parameters = {
+        "pl_name", "envelope_mass_fraction", "xuv_radius_ratio", "heating_efficiency",
+        "roche_lobe_correction", "source_reference",
+    }
+    required_catalog = {"pl_name", "pl_masse", "pl_rade"}
+    if not required_catalog.issubset(catalog):
+        raise ValueError(f"Atmospheric loss requires catalog columns: {sorted(required_catalog - set(catalog))}")
+    if not required_parameters.issubset(parameters):
+        raise ValueError(f"Atmospheric loss parameters require: {sorted(required_parameters)}")
+    if not set(parameters).issubset(required_parameters):
+        raise ValueError("Unsupported atmospheric loss parameter columns")
+    if (parameters["pl_name"].isna().any() or parameters["pl_name"].duplicated().any()
+            or parameters["source_reference"].isna().any()
+            or parameters["source_reference"].astype("string").str.strip().eq("").any()):
+        raise ValueError("Atmospheric loss parameters require unique planet names and nonblank references")
+
+    parameters = parameters.copy()
+    for name in ("envelope_mass_fraction", "xuv_radius_ratio", "heating_efficiency",
+                 "roche_lobe_correction"):
+        parameters[name] = pd.to_numeric(parameters[name], errors="coerce")
+    values = parameters[["envelope_mass_fraction", "xuv_radius_ratio",
+                         "heating_efficiency", "roche_lobe_correction"]].to_numpy(dtype=float)
+    valid_parameters = (np.isfinite(values).all(axis=1)
+                        & (values[:, 0] > 0) & (values[:, 0] <= 1)
+                        & (values[:, 1] > 0)
+                        & (values[:, 2] > 0) & (values[:, 2] <= 1)
+                        & (values[:, 3] > 0) & (values[:, 3] <= 1))
+    if not valid_parameters.all():
+        raise ValueError("Atmospheric loss inputs must be finite and within their physical ranges")
+
+    parameter_columns = required_parameters - {"pl_name", "source_reference"}
+    if ("atmospheric_loss_source_reference" in catalog
+            or "energy_limited_atmosphere_loss_timescale_gyr" in catalog
+            or parameter_columns.intersection(catalog.columns)):
+        raise ValueError("Catalog already contains atmospheric loss inputs or outputs")
+    result = catalog.merge(
+        parameters.rename(columns={"source_reference": "atmospheric_loss_source_reference"}),
+        on="pl_name", how="left", validate="many_to_one",
+    )
+    output = "energy_limited_atmosphere_loss_timescale_gyr"
+    result[output] = np.nan
+    mass = _measured_values(result, "pl_masse", "pl_masselim").to_numpy(dtype=float)
+    radius = _measured_values(result, "pl_rade", "pl_radelim").to_numpy(dtype=float)
+    flux = pd.to_numeric(result.get("xuv_flux_erg_s_cm2", pd.Series(np.nan, index=result.index)),
+                         errors="coerce").to_numpy(dtype=float)
+    envelope = pd.to_numeric(result["envelope_mass_fraction"], errors="coerce").to_numpy(dtype=float)
+    xuv_ratio = pd.to_numeric(result["xuv_radius_ratio"], errors="coerce").to_numpy(dtype=float)
+    efficiency = pd.to_numeric(result["heating_efficiency"], errors="coerce").to_numpy(dtype=float)
+    roche = pd.to_numeric(result["roche_lobe_correction"], errors="coerce").to_numpy(dtype=float)
+    has_parameters = np.isfinite(envelope) & np.isfinite(xuv_ratio) & np.isfinite(efficiency) & np.isfinite(roche)
+    valid_planets = (has_parameters & np.isfinite(mass) & (mass > 0)
+                     & np.isfinite(radius) & (radius > 0) & np.isfinite(flux) & (flux >= 0))
+    zero_flux = valid_planets & (flux == 0)
+    result.loc[zero_flux, output] = np.inf
+    positive_flux = valid_planets & (flux > 0)
+    if positive_flux.any():
+        planet_mass = mass[positive_flux] * u.M_earth
+        planet_radius = radius[positive_flux] * u.R_earth
+        xuv_radius = planet_radius * xuv_ratio[positive_flux]
+        xuv_flux = flux[positive_flux] * u.erg / (u.s * u.cm**2)
+        mass_loss_rate = (efficiency[positive_flux] * np.pi * xuv_radius**2 * xuv_flux
+                          * planet_radius / (G * planet_mass * roche[positive_flux]))
+        result.loc[positive_flux, output] = (
+            envelope[positive_flux] * planet_mass / mass_loss_rate
+        ).to_value(u.Gyr)
+    return result
+
+
+def add_aegis_radio_predictions(catalog: pd.DataFrame, predictions: pd.DataFrame,
+                                source_reference: str) -> pd.DataFrame:
+    """Join source-identified Aegis radio predictions by exact planet name."""
+
+    required_catalog = {"pl_name"}
+    required_predictions = {"Name", "Max. Frequency [MHz]", "Max. Flux Density [Jy]"}
+    if not required_catalog.issubset(catalog):
+        raise ValueError("Radio predictions require the planet-name catalog column")
+    if not required_predictions.issubset(predictions):
+        raise ValueError(f"Aegis predictions require: {sorted(required_predictions)}")
+    if (catalog["pl_name"].isna().any() or catalog["pl_name"].duplicated().any()
+            or not predictions["Name"].map(
+                lambda name: isinstance(name, str) and bool(name.strip())
+            ).all()
+            or predictions["Name"].duplicated().any()):
+        raise ValueError("Catalog and Aegis target names must be known, nonblank, and unique")
+    if (not isinstance(source_reference, str) or not source_reference.strip()):
+        raise ValueError("Aegis predictions require a nonblank source reference")
+    unmatched = ~predictions["Name"].isin(catalog["pl_name"])
+    if unmatched.any():
+        raise ValueError(f"Aegis predictions have {int(unmatched.sum())} names absent from the planet catalog")
+
+    columns = {
+        "Max. Frequency [MHz]": "aegis_max_frequency_mhz",
+        "Max. Flux Density [Jy]": "aegis_max_flux_density_jy",
+        "Max. Frequency Lower Uncertainty [MHz]": "aegis_max_frequency_lower_uncertainty_mhz",
+        "Max. Frequency Upper Uncertainty [MHz]": "aegis_max_frequency_upper_uncertainty_mhz",
+        "Max. Flux Density Lower Uncertainty [Jy]": "aegis_max_flux_density_lower_uncertainty_jy",
+        "Max. Flux Density Upper Uncertainty [Jy]": "aegis_max_flux_density_upper_uncertainty_jy",
+    }
+    mapping = {source: target for source, target in columns.items() if source in predictions}
+    output_columns = set(mapping.values()) | {"aegis_prediction_source_reference"}
+    if output_columns.intersection(catalog.columns):
+        raise ValueError("Catalog already contains Aegis prediction columns")
+    selected = predictions[["Name", *mapping]].copy()
+    selected.rename(columns={"Name": "pl_name", **mapping}, inplace=True)
+    for column in mapping.values():
+        values = pd.to_numeric(selected[column], errors="coerce")
+        numeric = values.to_numpy(dtype=float)
+        if column in {"aegis_max_frequency_mhz", "aegis_max_flux_density_jy"}:
+            if not np.isfinite(numeric).all() or np.any(numeric <= 0):
+                raise ValueError("Aegis frequency and flux predictions must be finite and positive")
+        elif (np.isinf(numeric).any() or (values.notna() & values.lt(0)).any()):
+            raise ValueError("Aegis uncertainty values must be finite and nonnegative")
+        selected[column] = values
+    selected["aegis_prediction_source_reference"] = source_reference
+    return catalog.merge(selected, on="pl_name", how="left", validate="one_to_one")
+
+
 def add_measured_orbit_orientation(catalog: pd.DataFrame, measurements: pd.DataFrame) -> pd.DataFrame:
     """Calculate full angular-momentum deficit from measured invariant-plane tilts."""
 
@@ -402,12 +523,23 @@ def build_planet_pair_catalog(planets: pd.DataFrame, neighbors_only: bool = Fals
 
 def build_exoplanet_catalogs(planets: pd.DataFrame, *, host_measurements: pd.DataFrame | None = None,
                              orbital_orientations: pd.DataFrame | None = None,
-                             atmosphere_observations: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
+                             atmosphere_observations: pd.DataFrame | None = None,
+                             atmospheric_loss_parameters: pd.DataFrame | None = None,
+                             aegis_radio_predictions: pd.DataFrame | None = None,
+                             aegis_radio_source_reference: str | None = None) -> dict[str, pd.DataFrame]:
     """Build linked planet, host, pair, and neighbor catalogs from observed rows."""
 
     enriched = enrich_exoplanets(planets)
     if host_measurements is not None:
         enriched = add_measured_host_features(enriched, host_measurements)
+    if atmospheric_loss_parameters is not None:
+        enriched = add_energy_limited_loss_timescale(enriched, atmospheric_loss_parameters)
+    if aegis_radio_predictions is not None:
+        enriched = add_aegis_radio_predictions(
+            enriched, aegis_radio_predictions, aegis_radio_source_reference,
+        )
+    elif aegis_radio_source_reference is not None:
+        raise ValueError("Aegis source reference requires a predictions table")
     if orbital_orientations is not None:
         enriched = add_measured_orbit_orientation(enriched, orbital_orientations)
     tables = {}
@@ -417,7 +549,9 @@ def build_exoplanet_catalogs(planets: pd.DataFrame, *, host_measurements: pd.Dat
         )
     for name in ("xuv_flux_erg_s_cm2", "host_rossby_number", "host_alfven_radius_au",
                  "host_flare_rate_per_day", "angular_momentum_deficit_kg_m2_s",
-                 "atmosphere_observation_count"):
+                 "atmosphere_observation_count", "energy_limited_atmosphere_loss_timescale_gyr",
+                 "aegis_max_frequency_mhz", "aegis_max_flux_density_jy",
+                 "aegis_prediction_source_reference"):
         if name not in enriched:
             enriched[name] = np.nan
     tables.update(planets=enriched, systems=build_system_catalog(enriched),
@@ -433,6 +567,8 @@ def main() -> None:
     parser.add_argument("--output-directory", type=Path, default=None)
     parser.add_argument("--limit", type=int)
     parser.add_argument("--host-measurements", type=Path)
+    parser.add_argument("--atmospheric-loss-parameters", type=Path)
+    parser.add_argument("--aegis-radio-predictions", type=Path)
     parser.add_argument("--orbital-orientations", type=Path)
     parser.add_argument("--atmosphere-observations", type=Path)
     arguments = parser.parse_args()
@@ -443,9 +579,16 @@ def main() -> None:
         print(f"Reading from {path}...")
         return pd.read_csv(path)
 
+    aegis_path = arguments.aegis_radio_predictions
+    aegis_predictions = read_optional(aegis_path)
+    aegis_source_reference = (None if aegis_path is None else
+                              f"{aegis_path.name} sha256:{sha256(aegis_path.read_bytes()).hexdigest()}")
     tables = build_exoplanet_catalogs(
         load_confirmed_exoplanets(arguments.limit),
         host_measurements=read_optional(arguments.host_measurements),
+        atmospheric_loss_parameters=read_optional(arguments.atmospheric_loss_parameters),
+        aegis_radio_predictions=aegis_predictions,
+        aegis_radio_source_reference=aegis_source_reference,
         orbital_orientations=read_optional(arguments.orbital_orientations),
         atmosphere_observations=read_optional(arguments.atmosphere_observations),
     )

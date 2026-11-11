@@ -31,6 +31,25 @@ def _repository_data_path(repository, *parts):
     return os.path.join(str(RepositoryPaths(repository + '_PATH').get_data_path()), *parts)
 
 
+def _propagate_equilibrium_temperature_uncertainty(
+        equilibrium_temperature_k,
+        stellar_temperature_k,
+        stellar_temperature_uncertainty_k,
+        stellar_radius_solar,
+        stellar_radius_uncertainty_solar,
+):
+    """Propagate independent stellar temperature and radius 1-sigma errors.
+
+    This first-order estimate holds the orbital inputs fixed and returns an
+    absolute uncertainty in kelvin.
+    """
+    relative_variance = (
+        (stellar_temperature_uncertainty_k / stellar_temperature_k) ** 2
+        + (0.5 * stellar_radius_uncertainty_solar / stellar_radius_solar) ** 2
+    )
+    return equilibrium_temperature_k * np.sqrt(relative_variance)
+
+
 def retr_toiitici(tici, typeverb=1, dicttoii=None):
     
     if dicttoii is None:
@@ -231,12 +250,7 @@ def retr_dictpopltic8( \
             else:
                 raise Exception('')
     
-            # temp
-            ## this can be alternatively done as
-            #catalog_data = Catalogs.query_criteria(catalog='Tic', Vmag=[0., 5], objtype='STAR')
-            #print(catalog_data.keys())
-            #x_value = catalog_data['ID']
-            #y_value = catalog_data['HIP']
+            # Keep each sample's TESS-magnitude limit and requested columns explicit.
 
             headers, outString = quer_mast(request)
             listdictquer = json.loads(outString)['data']
@@ -622,13 +636,17 @@ def retr_dicttoii(toiitarg=None, boolreplexar=False, \
         tdpy.setp_dict(dicttoii, 'irra', dicttoii['lumistar'][0] / dicttoii['smax'+strgelem][0]**2)
         
         
-        # temp check if factor of 2 is right
+        # Zero-albedo equilibrium temperature with full heat redistribution.
         tmptcomp = dicttoii['tmptstar'][0] * np.sqrt(dicttoii['radistar'][0] / dicttoii['smax'+strgelem][0] / 2. / dictfact['aurs'])
         tdpy.setp_dict(dicttoii, 'tmpt' + strgelem, tmptcomp)
         
-        # temp check if factor of 2 is right
-        stdvtmptcomp = np.sqrt((dicttoii['stdvtmptstar'][0] / dicttoii['tmptstar'][0])**2 + \
-                                                        0.5 * (dicttoii['stdvradistar'][0] / dicttoii['radistar'][0])**2) / np.sqrt(2.)
+        stdvtmptcomp = _propagate_equilibrium_temperature_uncertainty(
+            tmptcomp,
+            stellar_temperature_k=dicttoii['tmptstar'][0],
+            stellar_temperature_uncertainty_k=dicttoii['stdvtmptstar'][0],
+            stellar_radius_solar=dicttoii['radistar'][0],
+            stellar_radius_uncertainty_solar=dicttoii['stdvradistar'][0],
+        )
         tdpy.setp_dict(dicttoii, 'stdvtmpt' + strgelem, stdvtmptcomp)
         
         tdpy.setp_dict(dicttoii, 'dens' + strgelem, 5.51 * dicttoii[strgmasselem][0] / dicttoii[strgradielem][0]**3, 'g/cm^3')
@@ -685,7 +703,7 @@ def retr_toiifstr():
     Return the TOI IDs that have been alerted by the FaintStar project
     '''
     
-    dicttoii = retr_dicttoii(toiitarg=None, boolreplexar=False, \
+    dicttoii = retr_dicttoii(\
                              # type of verbosity
                              ## -1: absolutely no text
                              ##  0: no text output except critical warnings

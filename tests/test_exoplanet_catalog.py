@@ -9,9 +9,12 @@ import pandas as pd
 import pytest
 
 from pergamon.exoplanet_catalog import (
+    add_aegis_radio_predictions,
     add_measured_host_features,
     add_measured_orbit_orientation,
+    add_energy_limited_loss_timescale,
     attach_atmosphere_observations,
+    build_exoplanet_catalogs,
     build_planet_pair_catalog,
     build_system_catalog,
     enrich_exoplanets,
@@ -232,6 +235,147 @@ def test_measured_features_require_provenance_and_valid_inputs():
     assert pd.isna(oriented.set_index("pl_name").loc["Test b", "angular_momentum_deficit_kg_m2_s"])
     with pytest.raises(ValueError, match="unique"):
         add_measured_host_features(planets, pd.concat([hosts, hosts], ignore_index=True))
+
+
+def test_energy_limited_loss_timescale_uses_explicit_inputs_and_measured_catalog_values():
+    from astropy import units as u
+    from astropy.constants import G
+
+    planets = add_measured_host_features(enrich_exoplanets(example_planets()), pd.DataFrame({
+        'hostname': ['Test'], 'source_reference': ['measured stellar XUV luminosity'],
+        'host_xuv_luminosity_erg_s': [1e28],
+    }))
+    parameters = pd.DataFrame({
+        'pl_name': ['Test c'], 'envelope_mass_fraction': [0.01],
+        'xuv_radius_ratio': [1.1], 'heating_efficiency': [0.1],
+        'roche_lobe_correction': [0.8], 'source_reference': ['explicit model inputs'],
+    })
+    original_planets, original_parameters = planets.copy(deep=True), parameters.copy(deep=True)
+
+    result = add_energy_limited_loss_timescale(planets, parameters)
+
+    indexed = result.set_index('pl_name')
+    planet = indexed.loc['Test c']
+    mass = 2.0 * u.M_earth
+    radius = 1.2 * u.R_earth
+    xuv_radius = radius * 1.1
+    flux = planet['xuv_flux_erg_s_cm2'] * u.erg / (u.s * u.cm**2)
+    mass_loss_rate = 0.1 * np.pi * xuv_radius**2 * flux * radius / (G * mass * 0.8)
+    expected = (0.01 * mass / mass_loss_rate).to_value(u.Gyr)
+    assert planet['energy_limited_atmosphere_loss_timescale_gyr'] == pytest.approx(expected)
+    assert planet['atmospheric_loss_source_reference'] == 'explicit model inputs'
+    assert pd.isna(indexed.loc['Test d', 'energy_limited_atmosphere_loss_timescale_gyr'])
+    pd.testing.assert_frame_equal(planets, original_planets)
+    pd.testing.assert_frame_equal(parameters, original_parameters)
+
+    zero_flux = planets.copy()
+    zero_flux['xuv_flux_erg_s_cm2'] = 0.0
+    zero_result = add_energy_limited_loss_timescale(zero_flux, parameters)
+    assert np.isinf(zero_result.set_index('pl_name').loc[
+        'Test c', 'energy_limited_atmosphere_loss_timescale_gyr'])
+    no_flux = planets.drop(columns='xuv_flux_erg_s_cm2')
+    no_flux_result = add_energy_limited_loss_timescale(no_flux, parameters)
+    assert pd.isna(no_flux_result.set_index('pl_name').loc[
+        'Test c', 'energy_limited_atmosphere_loss_timescale_gyr'])
+
+
+@pytest.mark.parametrize(('column', 'value'), [
+    ('envelope_mass_fraction', 0.0), ('envelope_mass_fraction', 1.1),
+    ('xuv_radius_ratio', np.nan), ('heating_efficiency', 0.0),
+    ('heating_efficiency', 1.1), ('roche_lobe_correction', 0.0),
+    ('roche_lobe_correction', 1.1),
+])
+def test_energy_limited_loss_rejects_invalid_model_parameters(column, value):
+    planets = enrich_exoplanets(example_planets())
+    parameters = pd.DataFrame({
+        'pl_name': ['Test c'], 'envelope_mass_fraction': [0.01],
+        'xuv_radius_ratio': [1.1], 'heating_efficiency': [0.1],
+        'roche_lobe_correction': [0.8], 'source_reference': ['explicit model inputs'],
+    })
+    parameters.loc[0, column] = value
+    with pytest.raises(ValueError, match='physical ranges'):
+        add_energy_limited_loss_timescale(planets, parameters)
+
+
+def test_catalog_builder_exports_energy_limited_loss_timescale():
+    hosts = pd.DataFrame({
+        'hostname': ['Test'], 'source_reference': ['measured stellar XUV luminosity'],
+        'host_xuv_luminosity_erg_s': [1e28],
+    })
+    parameters = pd.DataFrame({
+        'pl_name': ['Test c'], 'envelope_mass_fraction': [0.01],
+        'xuv_radius_ratio': [1.1], 'heating_efficiency': [0.1],
+        'roche_lobe_correction': [0.8], 'source_reference': ['explicit model inputs'],
+    })
+    tables = build_exoplanet_catalogs(
+        example_planets(), host_measurements=hosts,
+        atmospheric_loss_parameters=parameters,
+    )
+    planets = tables['planets'].set_index('pl_name')
+    assert np.isfinite(planets.loc['Test c', 'energy_limited_atmosphere_loss_timescale_gyr'])
+    assert pd.isna(planets.loc['Test d', 'energy_limited_atmosphere_loss_timescale_gyr'])
+    without_inputs = build_exoplanet_catalogs(example_planets())
+    assert without_inputs['planets']['energy_limited_atmosphere_loss_timescale_gyr'].isna().all()
+
+
+def test_aegis_radio_predictions_join_by_planet_and_keep_provenance():
+    catalog = pd.DataFrame({'pl_name': ['Test b', 'Test c'], 'Name': ['legacy b', 'legacy c']})
+    predictions = pd.DataFrame({
+        'Name': ['Test c'], 'Max. Frequency [MHz]': [5.0],
+        'Max. Flux Density [Jy]': [1.2],
+        'Max. Flux Density Lower Uncertainty [Jy]': [0.8],
+        'Max. Flux Density Upper Uncertainty [Jy]': [2.0],
+    })
+    original_catalog, original_predictions = catalog.copy(deep=True), predictions.copy(deep=True)
+
+    result = add_aegis_radio_predictions(
+        catalog, predictions, 'Aegis all.csv sha256:example',
+    ).set_index('pl_name')
+
+    assert result.loc['Test c', 'aegis_max_frequency_mhz'] == 5.0
+    assert result.loc['Test c', 'aegis_max_flux_density_jy'] == 1.2
+    assert result.loc['Test c', 'aegis_max_flux_density_lower_uncertainty_jy'] == 0.8
+    assert result.loc['Test c', 'aegis_max_flux_density_upper_uncertainty_jy'] == 2.0
+    assert result.loc['Test c', 'aegis_prediction_source_reference'] == 'Aegis all.csv sha256:example'
+    assert result.loc['Test c', 'Name'] == 'legacy c'
+    assert pd.isna(result.loc['Test b', 'aegis_max_flux_density_jy'])
+    pd.testing.assert_frame_equal(catalog, original_catalog)
+    pd.testing.assert_frame_equal(predictions, original_predictions)
+
+
+@pytest.mark.parametrize('case', ['unmatched', 'duplicate', 'invalid_flux', 'blank_reference'])
+def test_aegis_radio_predictions_reject_invalid_joins_and_values(case):
+    catalog = pd.DataFrame({'pl_name': ['Test b', 'Test c']})
+    predictions = pd.DataFrame({
+        'Name': ['Test c'], 'Max. Frequency [MHz]': [5.0],
+        'Max. Flux Density [Jy]': [1.2],
+    })
+    source_reference = 'Aegis predictions sha256:example'
+    if case == 'unmatched':
+        predictions.loc[0, 'Name'] = 'Unknown b'
+    elif case == 'duplicate':
+        predictions = pd.concat([predictions, predictions], ignore_index=True)
+    elif case == 'invalid_flux':
+        predictions.loc[0, 'Max. Flux Density [Jy]'] = 0.0
+    elif case == 'blank_reference':
+        source_reference = '  '
+    with pytest.raises(ValueError):
+        add_aegis_radio_predictions(catalog, predictions, source_reference)
+
+
+def test_catalog_builder_exports_aegis_radio_predictions():
+    predictions = pd.DataFrame({
+        'Name': ['Test c'], 'Max. Frequency [MHz]': [5.0],
+        'Max. Flux Density [Jy]': [1.2],
+    })
+    tables = build_exoplanet_catalogs(
+        example_planets(), aegis_radio_predictions=predictions,
+        aegis_radio_source_reference='Aegis predictions sha256:example',
+    )
+    planets = tables['planets'].set_index('pl_name')
+    assert planets.loc['Test c', 'aegis_max_flux_density_jy'] == 1.2
+    assert planets.loc['Test c', 'aegis_prediction_source_reference'] == 'Aegis predictions sha256:example'
+    assert pd.isna(planets.loc['Test b', 'aegis_max_flux_density_jy'])
 
 
 @pytest.mark.parametrize('column, value, derived', [

@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 import ephesos
 import miletos
 
@@ -20,13 +21,17 @@ def test_miletos_compact_object_signatures_match_ephesos():
         np.testing.assert_array_equal(signatures[name], expected[name])
 
 
-def test_retr_dictderi_effe_returns_finite_edge_on_quantities():
-    derived, variable_derived = retr_dictderi_effe(
-        [1.0, 10.0, 5.0, 1.0],
-        None,
-    )
+def test_retr_dictderi_effe_reads_miletos_features_without_recomputing(monkeypatch):
+    features = miletos.derive_compact_object_features(1.0, 10.0, 5.0, 1.0)
+
+    def forbid_prediction(*args, **kwargs):
+        raise AssertionError("Pergamon must only read inferred features")
+
+    monkeypatch.setattr(miletos.signatures, "derive_compact_object_features", forbid_prediction)
+    derived, variable_derived = retr_dictderi_effe(features, None)
 
     assert variable_derived is None
+    assert derived is features
     assert set(derived) == {
         "amplbeammodl",
         "ampellimodl",
@@ -41,3 +46,9 @@ def test_retr_dictderi_effe_returns_finite_edge_on_quantities():
     np.testing.assert_allclose(derived["ampellimodl"], [signatures["ellipsoidal"]])
     np.testing.assert_allclose(derived["amplslenmodl"], np.array([3.015272]), rtol=1e-6)
     assert derived["duratrantotlmodl"][0] > 0.0
+
+
+@pytest.mark.parametrize('features', [[1.0, 10.0, 5.0, 1.0], {}])
+def test_population_callback_requires_inferred_features(features):
+    with pytest.raises(ValueError, match='inferred by Miletos'):
+        retr_dictderi_effe(features, None)

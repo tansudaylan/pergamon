@@ -152,6 +152,45 @@ def test_occurrence_rate_accounts_for_inverted_control_false_alarms():
     np.testing.assert_allclose(grid_likelihood, scalar_likelihood)
 
 
+def test_simulated_classification_corrects_occurrence_for_recovery_and_false_alarms():
+    true_labels = [1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+    recovered_labels = [1, 1, 0, 1, 0, 0, 0, 0, 0, 0]
+    detected = [1, 0, 0]
+
+    result = pergamon.estimate_occurrence_rate_from_simulated_labels(
+        detected, true_labels, recovered_labels
+    )
+
+    assert result["completeness"] == pytest.approx(2 / 3)
+    assert result["false_discovery_rate"] == pytest.approx(1 / 3)
+    assert result["false_positive_rate"] == pytest.approx(1 / 7)
+    assert result["estimated_true_detections"] == pytest.approx(2 / 3)
+    assert result["occurrence_rate"] == pytest.approx(1 / 3)
+
+
+def test_simulated_classification_rejects_occurrence_above_one():
+    with pytest.raises(ValueError, match="occurrence above one"):
+        pergamon.estimate_occurrence_rate_from_simulated_labels(
+            [1], [1, 1, 0], [1, 0, 0]
+        )
+
+
+@pytest.mark.parametrize("true_labels, recovered_labels, message", [
+    ([0, 0], [0, 0], "positive truth"),
+    ([1, 1], [0, 0], "recovered positive"),
+    ([1, 1], [1, 1], "negative truth"),
+    ([1, 0], [1], "matching nonempty binary"),
+    ([1, 2], [1, 0], "matching nonempty binary"),
+    (np.ma.array([1, 0], mask=[True, False]), [1, 0], "unmasked real"),
+    ([1.0 + 0.1j, 0.0], [1, 0], "unmasked real"),
+])
+def test_simulated_classification_requires_defined_binary_metrics(
+    true_labels, recovered_labels, message
+):
+    with pytest.raises(ValueError, match=message):
+        pergamon.estimate_detection_performance(true_labels, recovered_labels)
+
+
 def test_compact_object_occurrence_rate_reads_precomputed_miletos_signatures():
     signatures = {
         'amplbeammodl': np.array([1.0, 2.0, 3.0]),

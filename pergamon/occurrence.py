@@ -90,6 +90,85 @@ def estimate_occurrence_rate(
     return float(max((0.0, result.x, 1.0), key=log_likelihood))
 
 
+def estimate_detection_performance(true_labels, recovered_labels) -> dict[str, float]:
+    """Measure completeness, false-discovery rate, and false-positive rate.
+
+    Labels must be matching, nonempty vectors of zeros and ones. The simulated
+    set must contain positive truth, negative truth, and at least one recovery
+    so all three metrics are defined.
+    """
+
+    if any(np.ma.is_masked(value) or np.iscomplexobj(value)
+           for value in (true_labels, recovered_labels)):
+        raise ValueError("classification labels must be unmasked real values")
+    try:
+        true_labels = np.asarray(true_labels, dtype=float)
+        recovered_labels = np.asarray(recovered_labels, dtype=float)
+    except (TypeError, ValueError) as exception:
+        raise ValueError("classification labels must be numeric zeros and ones") from exception
+    if (
+        true_labels.ndim != 1
+        or true_labels.size == 0
+        or recovered_labels.shape != true_labels.shape
+        or not np.isfinite(true_labels).all()
+        or not np.isfinite(recovered_labels).all()
+        or not np.isin(true_labels, (0.0, 1.0)).all()
+        or not np.isin(recovered_labels, (0.0, 1.0)).all()
+    ):
+        raise ValueError("classification labels must be matching nonempty binary vectors")
+
+    true_positive = int(np.count_nonzero((true_labels == 1.0) & (recovered_labels == 1.0)))
+    false_negative = int(np.count_nonzero((true_labels == 1.0) & (recovered_labels == 0.0)))
+    false_positive = int(np.count_nonzero((true_labels == 0.0) & (recovered_labels == 1.0)))
+    true_negative = int(np.count_nonzero((true_labels == 0.0) & (recovered_labels == 0.0)))
+    if true_positive + false_negative == 0:
+        raise ValueError("completeness requires at least one positive truth label")
+    if true_positive + false_positive == 0:
+        raise ValueError("false-discovery rate requires at least one recovered positive")
+    if false_positive + true_negative == 0:
+        raise ValueError("false-positive rate requires at least one negative truth label")
+
+    return {
+        "completeness": true_positive / (true_positive + false_negative),
+        "false_discovery_rate": false_positive / (true_positive + false_positive),
+        "false_positive_rate": false_positive / (false_positive + true_negative),
+    }
+
+
+def estimate_occurrence_rate_from_simulated_labels(
+    detected, true_labels, recovered_labels
+) -> dict[str, float]:
+    """Correct a candidate count for simulated completeness and false discoveries.
+
+    This method-of-moments estimate assumes the simulated labels represent the
+    survey's candidate class balance and recovery. The corrected number of true
+    detections is divided by completeness and the surveyed sample size. The
+    false-positive rate is returned separately for the per-target likelihood.
+    """
+
+    metrics = estimate_detection_performance(true_labels, recovered_labels)
+    try:
+        sample_count = len(detected)
+    except TypeError as exception:
+        raise ValueError("detected must be a nonempty one-dimensional array") from exception
+    if sample_count == 0:
+        raise ValueError("detected must be a nonempty one-dimensional array")
+    detected, _, _ = _validate_survey(detected, np.ones(sample_count))
+    estimated_true_detections = (
+        np.count_nonzero(detected) * (1.0 - metrics["false_discovery_rate"])
+    )
+    occurrence_rate = estimated_true_detections / (
+        sample_count * metrics["completeness"]
+    )
+    if occurrence_rate > 1.0:
+        raise ValueError(
+            "completeness and false-discovery corrections imply occurrence above one"
+        )
+    metrics["estimated_true_detections"] = float(estimated_true_detections)
+    metrics["occurrence_rate"] = float(occurrence_rate)
+    return metrics
+
+
 def estimate_compact_object_occurrence_rate(
     detected,
     photometric_signatures: Mapping[str, np.ndarray],

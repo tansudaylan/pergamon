@@ -1,4 +1,5 @@
 from tdpy.verbosity import print
+from collections.abc import Mapping
 import os, sys, datetime, copy
 
 import matplotlib
@@ -96,12 +97,13 @@ def retr_pathvetting(pathbase=None, strgextn=None):
 
 
 def retr_dictderi_effe(para, gdat):
-    """Return edge-on derived effects for a compact-object binary model."""
+    """Read compact-object features already inferred by Miletos, in ppt."""
 
-    radistar, peri, masscomp, massstar = np.asarray(para, dtype=float)
-    from miletos.signatures import derive_compact_object_features
-
-    return derive_compact_object_features(radistar, peri, masscomp, massstar), None
+    if not isinstance(para, Mapping) or not all(
+        name in para for name in ('amplbeammodl', 'ampellimodl', 'amplslenmodl')
+    ):
+        raise ValueError('Supply compact-object features inferred by Miletos')
+    return para, None
     
 
 def mile_work(gdat, i):

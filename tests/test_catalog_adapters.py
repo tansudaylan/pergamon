@@ -21,6 +21,11 @@ def test_tic_catalog_first_read_and_cached_read_have_identical_value_label_contr
     cached = catalogs.retr_dictpopltic8('TIC_m060', typeverb=0)
 
     assert len(calls) == 1
+    assert calls[0]['service'] == 'Mast.Catalogs.Filtered.Tic.Rows'
+    assert calls[0]['params']['columns'] == 'ID, ra, dec, Tmag, rad, mass'
+    assert calls[0]['params']['filters'] == [
+        {'paramName': 'Tmag', 'values': [{'min': -100.0, 'max': 6.0}]}
+    ]
     assert first.keys() == cached.keys()
     for name in first:
         np.testing.assert_array_equal(first[name][0], cached[name][0])

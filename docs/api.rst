@@ -47,8 +47,34 @@ Inherited population synthesis
 Population plots
 ----------------
 
+.. automodule:: pergamon.population_visualization
+   :members: load_population_catalog, prepare_exoplanet_population, visualize_exoplanet_population
+
+The generalized visualizer supports ordered built-in or custom features, NASA
+confirmed planets or TOIs, per-feature availability masks, highlighted hosts,
+corner plots, marginal histograms, pairwise scatter plots, and all four-feature
+combinations. Four-feature input order gives x, y, marker area, and marker color.
+Each static view has a separate ``_timeseries`` GIF when animation is enabled.
+Axis bounds, bins, color range, and size mapping remain fixed. Current values
+are revealed by discovery year or TOI catalog-creation year. Missing fields are
+never imputed. Source hashes, exact selected rows, and per-view counts accompany
+the outputs.
+
 .. automodule:: pergamon.exoplanet_demographics
    :members: add_demographic_quantities, plot_exoplanet_demographics
+
+Mass-radius figures and animations
+---------------------------------
+
+.. automodule:: pergamon.mass_radius
+   :members: select_discovery_planets, load_mass_radius_models, read_discovery_inputs, create_mass_radius_figure, create_discovery_animation, write_mass_radius_series
+
+Model arrays contain mass in Earth masses and radius in Earth radii. Discovery
+animations reveal current measurements by discovery year. Highlighted hosts,
+selection cuts, model curves, citations, styles, and axis bounds are configurable.
+No paper directory or particular host is required. The exporter supports static,
+discovery-year, and model-emphasis variants with white/dark backgrounds, PNG/PDF
+previews, GIF animations, source hashes, and output-collision protection.
 
 Paths
 -----

@@ -1,7 +1,5 @@
 # Pergamon
 
-The name refers to [Pergamon](https://en.wikipedia.org/wiki/Pergamon), the ancient city at modern Bergama, Turkey, known for its library. I use the name for a package that brings astronomical catalogs together and compares the populations they describe.
-
 I use Pergamon when the question moves from one system to a population. How do the samples differ? Which quantities were measured, which were inferred, and which targets were never likely to be detected? A crowded scatter plot deserves a closer look at how the points got there.
 
 ## Purpose
@@ -25,6 +23,21 @@ Run `python -m pergamon.exoplanet_catalog` after setting `PERGAMON_PATH` to down
 The planet table keeps published values and their limit flags. It adds Galactic coordinates from the measured sky position, a Keplerian semimajor axis, planetary Hill radius, Safronov number, and an eccentricity-only lower bound on angular-momentum deficit. These orbital quantities require reported true mass (`pl_masse`), not the archive's best mass (`pl_bmasse`, which may be a minimum mass). Null or upper/lower-limited inputs leave derived values blank. Invariant-plane inclinations are not supplied by the archive, so full angular-momentum deficit requires measured orbital orientations.
 
 For host activity and stellar-wind quantities, supply independently measured CSV files using `--host-measurements` (`hostname`, `source_reference`, plus any of `host_xuv_luminosity_erg_s`, `host_convective_turnover_days`, `host_alfven_radius_stellar_radii`, and `host_flare_rate_per_day`). The supplied XUV luminosity and orbital scale yield XUV flux. Measured rotation and turnover periods yield Rossby number. An independently measured Alfvén radius is converted to astronomical units. Use `--orbital-orientations` (`pl_name`, `inclination_invariable_plane_deg`, `source_reference`) for full angular-momentum deficit. These values remain blank unless supported by measured inputs.
+
+To calculate a model-dependent envelope-loss timescale, also provide `--atmospheric-loss-parameters` with `pl_name`, `envelope_mass_fraction`, `xuv_radius_ratio`, `heating_efficiency`, `roche_lobe_correction`, and `source_reference`. Using measured true planet mass and radius and the host XUV flux, the catalog calculates the energy-limited rate
+
+$$\dot M = \frac{\eta \pi R_{\rm XUV}^2 R_p F_{\rm XUV}}{G M_p K_{\rm tide}}, \qquad R_{\rm XUV} = \texttt{xuv\_radius\_ratio} R_p,$$
+
+then reports $\tau_{\rm env} = f_{\rm env} M_p/\dot M$ in Gyr. These per-planet parameters are required and are never inferred from archive values. Missing XUV flux, true mass, radius, or model parameters leaves the timescale blank. Zero XUV flux yields an infinite timescale. This fixed-flux estimate is not an atmospheric-evolution calculation and does not include stellar XUV evolution or hydrodynamic changes.
+
+```bash
+python -m pergamon.exoplanet_catalog \
+	--host-measurements host_measurements.csv \
+	--atmospheric-loss-parameters atmospheric_loss_parameters.csv
+```
+
+Host measurements and orbital orientations require nonblank source references.
+Pass `--aegis-radio-predictions` to join an Aegis `Output Tables/all.csv` file. Pergamon maps its `Name`, `Max. Frequency [MHz]`, and `Max. Flux Density [Jy]` columns to each matching planet and retains the available lower/upper uncertainty columns. Every prediction name must match exactly one NASA catalog row. The exported planet row records the input filename and SHA-256. This option ingests an existing prediction table and does not rerun Aegis. Check the Aegis README for model-version and archived-output caveats before interpreting its predictions.
 
 Host measurements and orbital orientations require nonblank source references.
 Empty or whitespace-only references are rejected before quantities are derived.
@@ -162,6 +175,143 @@ population = retr_dictpoplstarcomp(
 
 The original MIT notice remains in `LICENSE.Nicomedia`. TDpy owns shared profiles, spectra, noise prescriptions, and generic MAST requests. Chalcedon owns the lensing functions.
 
+## Mass-radius figures and discovery animations
+
+I use [examples/timeseries_radiusmass.py](examples/timeseries_radiusmass.py) to
+make static mass-radius figures, discovery-year animations, and animations that
+emphasize different model curves. The implementation is in Pergamon and does not
+depend on a paper directory. These functions are also exported at package level.
+
+```python
+from pergamon import (
+	load_mass_radius_models, read_discovery_inputs, write_mass_radius_series,
+)
+
+models, model_sources = load_mass_radius_models(download=True)
+planets, highlights, archive = read_discovery_inputs(
+	download=True, highlight_hosts=["HD 108236"]
+)
+result = write_mass_radius_series(
+	models, planets, highlights,
+	typeplotback="dark",
+	model_reference="Zeng et al. 2019",
+	highlight_label="HD 108236",
+	source_provenance={"archive": archive, "model_sources": model_sources},
+)
+```
+
+The cache defaults to `$PERGAMON_PATH/data/mass_radius` and generated files to
+`$PERGAMON_PATH/visuals`. Downloads fill missing files only. Cached CSV responses
+are checked against their query and source hash. Selected planets must have
+measured masses rather than minimum masses or mass-radius inferred values.
+Limits and missing discovery years are excluded. Selection bounds and highlighted
+hosts are configurable. CSV-style records and pandas DataFrames are accepted.
+
+`create_mass_radius_figure` returns a Matplotlib figure. `create_discovery_animation`
+returns a figure, animation, and frame labels. Both accept caller-supplied model
+curves, citations, styling, axis bounds, and an optional radius band. No particular
+model family or highlighted system is required. Highlighted radii without a
+measured mass appear as larger gold diamonds on the main mass-radius axes, aligned
+to their measured radii. Their horizontal position is an annotation lane, not a
+mass value.
+
+`write_mass_radius_series` accepts `variant="static"`, `"timeseries_radiusmass"`,
+or `"temperature"`. The latter requires an `emphasis_models` sequence naming the
+curves to highlight. It writes white/dark PNG or PDF figures, GIF animations,
+final-frame previews, and a source-hashed JSON manifest. Default filenames include
+a UTC timestamp. Existing outputs are refused unless `overwrite=True` is explicit.
+
+```bash
+python examples/timeseries_radiusmass.py --download --typeplotback dark
+python examples/timeseries_radiusmass.py --variant static --typefileplot pdf
+python examples/timeseries_radiusmass.py --variant temperature --highlight-host "HD 108236"
+```
+
+The discovery animation reveals current catalog measurements by discovery year.
+It does not reconstruct when each mass or radius was measured. The Zeng et al.
+(2019) tables describe fixed-temperature structures, not planetary evolution tracks.
+
+## Generalized exoplanet population visualization
+
+`visualize_exoplanet_population` selects any ordered set of features and writes
+a corner plot, every pairwise scatter plot, individual histograms, and one
+four-feature plot for each combination of four features. The four-feature roles
+follow the supplied order as x, y, marker area, and marker color. For four input
+features this gives 12 static figures and 12 separate `_timeseries.gif` animations.
+
+```python
+from pergamon import visualize_exoplanet_population
+
+result = visualize_exoplanet_population(
+		["radius", "mass", "equilibrium_temperature", "age"],
+		source="nasa",
+		download=True,
+		scales={"radius": "log", "mass": "log", "equilibrium_temperature": "log"},
+)
+```
+
+Built-in features are `radius`, `mass`, `equilibrium_temperature`, `age`,
+`orbital_period`, and `inclination`. Age means host-star age. Mass is used only
+when the archive identifies it as a true measured mass, rather than a minimum
+mass or a mass-radius estimate. Catalog bounds and nonfinite values are omitted
+feature by feature. Different views can therefore contain different numbers of
+objects. Every panel reports its count, and missing features are never filled.
+
+TOI-1233/HD 108236 planets have larger markers. Their measured radii, equilibrium
+temperatures, and host ages remain visible even when masses are unavailable.
+They cannot appear in a plot that requires an unavailable mass. Histograms mark
+their feature values along the baseline. In four-feature plots, highlights have
+three times the ordinary marker area while retaining the color encoding.
+
+Use `selection={"radius": (1, 4)}` for an inclusive radius subgroup. This selection
+does not require the other features to be present. Pass a DataFrame with `data=`
+to plot an existing sample. Additional features are supported through
+`feature_definitions={"metallicity": ("st_met", None, "Metallicity [dex]")}`.
+Each definition supplies the catalog column, a limit-flag column or `None`, and
+the axis label. Signed custom quantities are preserved. Choosing a logarithmic
+scale excludes nonpositive values only from views requiring that feature.
+
+The source can be `"nasa"` for the composite confirmed-planet table or `"toi"`
+for TESS Objects of Interest. TOIs retain their candidate identity and are not
+silently merged with confirmed planets. The current TOI snapshot has no mass
+or age fields and its equilibrium-temperature column is unfilled. Views needing
+these values are annotated as unavailable. Radius and period provide a useful
+TOI-only example.
+
+```bash
+python examples/visualize_exoplanet_population.py --download \
+	--features radius mass equilibrium_temperature age \
+	--log-feature radius --log-feature mass --log-feature equilibrium_temperature
+python examples/visualize_exoplanet_population.py --source toi --download \
+	--features radius orbital_period --typeplotback dark
+```
+
+The cache is under `$PERGAMON_PATH/data/population_visualization`; figures and
+manifests default to `$PERGAMON_PATH/visuals/population`. Both sources retain the
+query, retrieval time, and response hash. Outputs have UTC timestamps and refuse
+to overwrite existing files. Use `typefileplot="pdf"` for PDF static figures,
+`typeplotback="dark"` for a black background, or `animated=False` for static-only
+output. The returned dictionary contains the selected table, per-view paths,
+counts, and the manifest path.
+
+Confirmed-planet animations use discovery year. TOI animations use catalog
+creation year, explicitly labeled as such. Current feature values appear at
+those dates, rather than reconstructing historical measurement availability.
+Undated rows remain in static plots but not animations. Axes, histogram edges,
+marker-size mapping, and color range stay fixed across frames. The catalog
+includes heterogeneous literature values and assumptions; these plots describe
+catalog entries without correcting for survey selection or feature uncertainty.
+
+The generated four-feature example contains 6,451 catalog rows, including five
+TOI-1233 planets. Its four-feature panel has 1,655 complete cases. See the
+[corner plot](visuals/population/exoplanet_population_nasa_20261103_011513_corner.png),
+[four-feature view](visuals/population/exoplanet_population_nasa_20261103_011513_four_radius_mass_equilibrium_temperature_age.png),
+[animated four-feature view](visuals/population/exoplanet_population_nasa_20261103_011513_four_radius_mass_equilibrium_temperature_age_timeseries.gif),
+and [manifest](visuals/population/exoplanet_population_nasa_20261103_011513_manifest.json).
+The [dark TOI example](visuals/population/exoplanet_population_toi_20261103_011606_corner.png)
+uses radius and period, with its own
+[manifest](visuals/population/exoplanet_population_toi_20261103_011606_manifest.json).
+
 ## Exoplanet demographics
 
 The demographic plots accept `typeplotback='dark'` from Python or
@@ -252,9 +402,17 @@ The example provides no estimate of performance on observed candidates.
 
 `pergamon.estimate_occurrence_rate(detected, detection_efficiency)` estimates the fraction of surveyed targets hosting an event. Provide one zero-or-one detection flag and one independently determined detection probability per target. For example, detections `[1, 0, 0]` and efficiencies `[1, 0.5, 0.5]` yield a maximum-likelihood occurrence fraction of about 0.67. These numbers illustrate the calculation and are not observational results. `pergamon.log_likelihood_occurrence_rate` evaluates the same model for posterior inference.
 
-The calculation assumes at most one event per target, independent targets, known detection efficiencies, and no false positives. Classification alone does not establish detection efficiency. `pergamon.partition_classified_population` groups relevant and irrelevant targets by positive and negative classifications, including true and false positives and negatives, without inferring an occurrence rate from those groups.
+The likelihood assumes at most one event per target, independent targets, and known detection efficiencies. Its default has no false positives; pass per-target false-positive probabilities when they are measured or estimated. Classification alone does not establish detection efficiency. `pergamon.partition_classified_population` groups relevant and irrelevant targets by positive and negative classifications, including true and false positives and negatives, without inferring an occurrence rate from those groups.
+
+For simulated recovery labels, `pergamon.estimate_detection_performance(true_labels, recovered_labels)` reports completeness, false-discovery rate, and false-positive rate. `pergamon.estimate_occurrence_rate_from_simulated_labels(detected, true_labels, recovered_labels)` estimates the expected true detections as `N_detected * (1 - FDR)`, then divides by completeness and the surveyed sample size. It returns the corrected occurrence fraction and all three classification metrics. This count correction assumes the simulated class balance represents the survey and that recovery is uniform across its targets. False-discovery rate is not the per-target probability of a false detection. For target-dependent recovery, use `estimate_occurrence_rate` with per-target efficiencies and false-positive probabilities in its Bernoulli likelihood.
 
 For compact-object companion populations, Miletos derives Doppler-beaming, ellipsoidal-variation, and self-lensing amplitudes, along with transit duration, orbital scale, and Schwarzschild radius, through Ephesos. Pergamon reads these model-derived values for population-level comparisons and occurrence-rate estimation. They are not detections or measurements of survey completeness.
+
+Pass the precomputed feature mapping to `retr_dictderi_effe`.
+Physical-parameter vectors are no longer accepted by this population callback.
+`estimate_compact_object_occurrence_rate` reads the three amplitude arrays
+and passes them to a caller-supplied recovery model for detection efficiencies.
+Neither function fits light curves or calculates photometric amplitudes.
 
 ## Installation
 
@@ -297,4 +455,8 @@ The package uses:
 ## Output behavior
 
 Pergamon produces marginal distributions, feature-pair comparisons, and population summary figures from measured or inferred sample properties.
+
+## Name
+
+The name refers to [Pergamon](https://en.wikipedia.org/wiki/Pergamon), the ancient city at modern Bergama, Turkey, known for its library. I use the name for a package that brings astronomical catalogs together and compares the populations they describe.
 
