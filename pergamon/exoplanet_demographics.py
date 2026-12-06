@@ -1,7 +1,6 @@
 """Plot observed exoplanet demographics from NASA Exoplanet Archive data."""
 
 import argparse
-from datetime import datetime, timezone
 from pathlib import Path
 import re
 
@@ -17,8 +16,11 @@ import numpy as np
 import pandas as pd
 
 from tdpy.cli import add_plot_arguments
+from tdpy.paths import utc_microsecond_timestamp
 from tdpy.verbosity import print
-from tdpy.plotting import plot_background_colors, save_plot, themed_plot
+from tdpy.plotting import plot_background_colors, save_plot, themed_plot, visual_theme_path
+from tdpy.exoplanet import planetary_bulk_density, planetary_escape_velocity
+from tdpy.statistics import finite_pair_mask
 
 from .exoplanet_catalog import _measured_values, load_confirmed_exoplanets
 from .paths import get_visuals_path
@@ -40,14 +42,15 @@ def add_demographic_quantities(planets: pd.DataFrame) -> pd.DataFrame:
     result = planets.copy()
     mass = _measured_values(result, "pl_masse", "pl_masselim").to_numpy(dtype=float)
     radius = _measured_values(result, "pl_rade", "pl_radelim").to_numpy(dtype=float)
-    valid = (np.isfinite(mass) & (mass > 0) & np.isfinite(radius) & (radius > 0))
+    valid = finite_pair_mask(mass, radius) & (mass > 0) & (radius > 0)
     result["bulk_density_g_cm3"] = np.nan
     result["escape_velocity_km_s"] = np.nan
-    result.loc[valid, "bulk_density_g_cm3"] = (
-        EARTH_DENSITY_G_CM3 * mass[valid] / radius[valid] ** 3
+    result.loc[valid, "bulk_density_g_cm3"] = planetary_bulk_density(
+        mass[valid], radius[valid], reference_density_g_cm3=EARTH_DENSITY_G_CM3
     )
-    result.loc[valid, "escape_velocity_km_s"] = (
-        EARTH_ESCAPE_VELOCITY_KM_S * np.sqrt(mass[valid] / radius[valid])
+    result.loc[valid, "escape_velocity_km_s"] = planetary_escape_velocity(
+        mass[valid], radius[valid],
+        reference_escape_velocity_km_s=EARTH_ESCAPE_VELOCITY_KM_S,
     )
     return result
 
@@ -81,7 +84,7 @@ def plot_exoplanet_demographics(
     if typefileplot not in {"png", "pdf"}:
         raise ValueError("typefileplot must be 'png' or 'pdf'")
     if time_tag is None:
-        time_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+        time_tag = utc_microsecond_timestamp()
     if not isinstance(time_tag, str) or not re.fullmatch(r"\d{8}_\d{6}(?:_\d{6})?", time_tag):
         raise ValueError("time_tag must be YYYYMMDD_HHMMSS with optional microseconds")
     output_directory = Path(output_directory)
@@ -91,7 +94,7 @@ def plot_exoplanet_demographics(
     retrieved = f"; retrieved {str(source_rows.iloc[0])[:10]} UTC" if not source_rows.empty else ""
     source_note = f"NASA Exoplanet Archive, Planetary Systems default solutions{retrieved}"
     paths = {
-        name: output_directory / f"{name}_{time_tag}.{typefileplot}"
+        name: visual_theme_path(output_directory / f"{name}_{time_tag}.{typefileplot}")
         for name in ("exoplanet_mass_radius_density", "exoplanet_cosmic_shoreline",
                      "exoplanet_period_radius")
     }
@@ -102,8 +105,8 @@ def plot_exoplanet_demographics(
     measured_mass = _positive_measurements(data, "pl_masse", "pl_masselim")
     measured_radius = _positive_measurements(data, "pl_rade", "pl_radelim")
     measured_density = data["bulk_density_g_cm3"].to_numpy(dtype=float)
-    valid_mass_radius = (np.isfinite(measured_mass) & (measured_mass > 0)
-                         & np.isfinite(measured_radius) & (measured_radius > 0)
+    valid_mass_radius = (finite_pair_mask(measured_mass, measured_radius)
+                         & (measured_mass > 0) & (measured_radius > 0)
                          & np.isfinite(measured_density) & (measured_density > 0))
 
     with plt.rc_context({"font.size": 10, "axes.linewidth": 1.0}):
@@ -125,8 +128,8 @@ def plot_exoplanet_demographics(
 
         instellation = _positive_measurements(data, "pl_insol")
         escape_speed = data["escape_velocity_km_s"].to_numpy(dtype=float)
-        valid_shoreline = (valid_mass_radius & np.isfinite(instellation) & (instellation > 0)
-                           & np.isfinite(escape_speed) & (escape_speed > 0))
+        valid_shoreline = (valid_mass_radius & finite_pair_mask(instellation, escape_speed)
+                   & (instellation > 0) & (escape_speed > 0))
         figure, axis = plt.subplots(figsize=(7.2, 5.4))
         points = axis.scatter(
             instellation[valid_shoreline], escape_speed[valid_shoreline],
@@ -153,8 +156,8 @@ def plot_exoplanet_demographics(
         _save_figure(figure, paths["exoplanet_cosmic_shoreline"], source_note)
 
         period = _positive_measurements(data, "pl_orbper", "pl_orbperlim")
-        valid_period_radius = (np.isfinite(period) & (period > 0)
-                               & np.isfinite(measured_radius) & (measured_radius > 0))
+        valid_period_radius = (finite_pair_mask(period, measured_radius)
+                       & (period > 0) & (measured_radius > 0))
         period_bins = np.geomspace(0.1, 1e4, 45)
         radius_bins = np.geomspace(0.5, 30, 40)
         figure, axis = plt.subplots(figsize=(7.2, 5.4))
@@ -180,7 +183,8 @@ def main() -> int:
     parser.add_argument("--output-directory", type=Path, default=get_visuals_path() / "exoplanet_demographics")
     add_plot_arguments(parser)
     parser.add_argument("--time-tag", help="output timestamp YYYYMMDD_HHMMSS; existing files are preserved")
-    parser.add_argument('--typeplotback', choices=('white', 'dark'), default='white')
+    parser.add_argument('--typevisuback', '--typeplotback', dest='typeplotback',
+                        choices=('white', 'dark'), default='white')
     arguments = parser.parse_args()
     if arguments.catalog is None:
         planets = load_confirmed_exoplanets()

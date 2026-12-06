@@ -167,6 +167,34 @@ def test_rank_correlation_counts_hosts_not_planets_and_retains_provenance():
     assert single['n_hosts'] == result['n_hosts']
 
 
+@pytest.mark.parametrize('dtype', ['float64', 'Float64'])
+def test_rank_correlation_reuses_finite_pair_mask(dtype, monkeypatch):
+    from unittest.mock import Mock
+    from tdpy.statistics import finite_pair_mask
+
+    planets = _rank_planets()
+    planets['pl_orbper'] = pd.Series([1., np.nan, 4., -1.], dtype=dtype)
+    planets['gaia_inverse_parallax_distance_pc'] = pd.Series([10., 10., np.inf, 40.], dtype=dtype)
+    planets.loc[3, 'gaia_6d_available'] = False
+    original = planets.copy(deep=True)
+    monkeypatch.setattr(gaia, 'finite_pair_mask',
+                        lambda first, second: np.isfinite(first) & np.isfinite(second))
+    expected = gaia.host_phase_space_rank_correlation(planets, 'pl_orbper', 'gaia_inverse_parallax_distance_pc')
+    shared = Mock(wraps=finite_pair_mask)
+    monkeypatch.setattr(gaia, 'finite_pair_mask', shared)
+    actual = gaia.host_phase_space_rank_correlation(planets, 'pl_orbper', 'gaia_inverse_parallax_distance_pc')
+
+    pd.testing.assert_frame_equal(actual['hosts'], expected['hosts'])
+    for key in actual.keys() - {'hosts'}:
+        np.testing.assert_equal(actual[key], expected[key])
+    pd.testing.assert_frame_equal(planets, original)
+    shared.assert_called_once()
+    assert shared.call_args.args[0].name == 'host_value'
+    assert shared.call_args.args[1].name == 'planet_value'
+    assert actual['n_hosts'] == actual['n_used_planets'] == 1
+    assert actual['hosts']['planet_value'].tolist() == [1.]
+
+
 def test_rank_correlation_excludes_limits_and_keeps_small_sample_result_undefined():
     planets = _rank_planets()
     planets.loc[3, 'pl_orbperlim'] = 1
@@ -213,6 +241,37 @@ def test_rank_comparison_keeps_constant_empty_and_unavailable_cases_explicit():
 def test_rank_comparison_rejects_unsupported_or_circular_comparisons(planet_column, host_column):
     with pytest.raises(ValueError, match='Choose'):
         gaia.host_phase_space_rank_correlation(_rank_planets(), planet_column, host_column)
+
+
+@pytest.mark.parametrize('provided_tag', [None, '', 0, False, '20261125_123457'])
+def test_rank_plot_reuses_utc_timestamp_only_for_default(tmp_path, monkeypatch, provided_tag):
+    from unittest.mock import Mock
+    from tdpy.paths import utc_second_timestamp
+
+    assert gaia.utc_second_timestamp is utc_second_timestamp
+    shared = Mock(return_value='20261125_123456')
+    monkeypatch.setattr(gaia, 'utc_second_timestamp', shared)
+    comparison = gaia.host_phase_space_rank_correlation(_rank_planets(), 'pl_orbper', 'gaia_inverse_parallax_distance_pc')
+    paths = gaia.plot_host_phase_space_rank_correlation(comparison, tmp_path, time_tag=provided_tag)
+    tag = provided_tag or '20261125_123456'
+    assert paths['static'].name == f'gaia_pl_orbper_gaia_inverse_parallax_distance_pc_white_{tag}.png'
+    assert paths['static'].is_file()
+    if provided_tag:
+        shared.assert_not_called()
+    else:
+        shared.assert_called_once_with()
+
+
+@pytest.mark.parametrize(('tag', 'error_type'), [('bad', ValueError), ('20260230_120000', ValueError), (123, TypeError)])
+def test_rank_plot_preserves_invalid_explicit_tag_errors(tmp_path, monkeypatch, tag, error_type):
+    from unittest.mock import Mock
+
+    shared = Mock(side_effect=AssertionError('Explicit tag should not request a timestamp'))
+    monkeypatch.setattr(gaia, 'utc_second_timestamp', shared)
+    with pytest.raises(error_type):
+        gaia.plot_host_phase_space_rank_correlation({}, tmp_path, time_tag=tag)
+    shared.assert_not_called()
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize('theme,extension', [('white', 'png'), ('dark', 'png'), ('white', 'pdf')])

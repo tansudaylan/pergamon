@@ -20,11 +20,16 @@ Rahvar, S., Mehrabi, A., & Dominik, M. 2011, MNRAS, 410, 912
 
 # required inputs: set of time values (t_vals, 100000 values), t_0 (set to 0), φ, M, m_star, a
 
+def gravitational_constant_au3_per_solar_mass_day2():
+    """Return the archived gravitational constant [AU^3 M_sun^-1 day^-2]."""
+    return 0.000295913010
+
+
 def rahvar_main(t, t_0, φ, M, m_star, a):
 
     # constants
     c = 173.145 # (au/day)
-    G = 0.000295913010 # au * 1/solar mass * (au/day)^2
+    G = gravitational_constant_au3_per_solar_mass_day2()  # [AU^3 M_sun^-1 day^-2]
 
     # equation 2
     R_S = (2 * M * G)/(c ** 2) # au
@@ -56,23 +61,16 @@ def rahvar_init(t_vals, t_0, φ, M, m_star, a): # call to run rahvar_main
     return amp_vals # list of amplitude values for each given time
 
 
-# example inputs below
-
-'''
-t_0 = 0.0 # hours
-φ = 1.59989 * (10.0 ** (-6)) # radians
-M = 8.5 # solar mass
-m_star = 0.35 # solar amss
-a = 17 # au
-
-t_vals = np.linspace(-2.5, 2.5, 100000) # hours
-'''
-
-amp_vals = rahvar_init(t_vals, t_0, φ, M, m_star, a)
-
-plt.figure(1)
-plt.plot(t_vals, amp_vals, label="Rahvar")
-plt.xlabel("Time [Hours]")
-plt.ylabel("Magnfication")
-
-plt.show()
+if __name__ == '__main__':
+    t_0 = 0.0  # [hour]
+    φ = 1.59989 * (10.0 ** (-6))  # [rad]
+    M = 8.5  # [solar mass]
+    m_star = 0.35  # [solar mass]
+    a = 17  # [AU]
+    t_vals = np.linspace(-2.5, 2.5, 100000)  # [hour]
+    amp_vals = rahvar_init(t_vals, t_0, φ, M, m_star, a)
+    plt.figure(1)
+    plt.plot(t_vals, amp_vals, label="Rahvar")
+    plt.xlabel("Time [Hours]")
+    plt.ylabel("Magnfication")
+    plt.show()

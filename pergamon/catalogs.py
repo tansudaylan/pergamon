@@ -14,6 +14,10 @@ from tdpy import summgene
 from tdpy.verbosity import print, tqdm
 from tdpy.paths import RepositoryPaths
 from tdpy.mast import quer_mast, xmat_tici
+from tdpy.exoplanet import radius_ratio_from_transit_depth
+from tdpy.numerics import quadrature_pair
+from tdpy.statistics import mean_signed_uncertainty
+from tdpy.stellar import stellar_luminosity_from_radius_temperature
 from .emission_spectroscopy import calc_tsmmesmm
 
 def _repository_data_path(repository, *parts):
@@ -43,11 +47,11 @@ def _propagate_equilibrium_temperature_uncertainty(
     This first-order estimate holds the orbital inputs fixed and returns an
     absolute uncertainty in kelvin.
     """
-    relative_variance = (
-        (stellar_temperature_uncertainty_k / stellar_temperature_k) ** 2
-        + (0.5 * stellar_radius_uncertainty_solar / stellar_radius_solar) ** 2
+    relative_uncertainty = quadrature_pair(
+        stellar_temperature_uncertainty_k / stellar_temperature_k,
+        0.5 * stellar_radius_uncertainty_solar / stellar_radius_solar,
     )
-    return equilibrium_temperature_k * np.sqrt(relative_variance)
+    return equilibrium_temperature_k * relative_uncertainty
 
 
 def retr_toiitici(tici, typeverb=1, dicttoii=None):
@@ -463,7 +467,8 @@ def retr_dicttoii(toiitarg=None, boolreplexar=False, \
             dicttoii['namestar'][0][kk] = 'TOI-' + str(dicttoii['TOIID'][0][kk])[:-3]
         
         tdpy.setp_dict(dicttoii, 'depttrancomp', objtexof['Depth (ppm)'].values[indxcomp] * 1e-3, 'ppt')
-        tdpy.setp_dict(dicttoii, 'rratcomp', np.sqrt(dicttoii['depttrancomp'][0] * 1e-3))
+        tdpy.setp_dict(dicttoii, 'rratcomp', radius_ratio_from_transit_depth(
+            dicttoii['depttrancomp'][0], depth_scale=1e-3))
         tdpy.setp_dict(dicttoii, strgradielem, objtexof['Planet Radius (R_Earth)'][indxcomp].values, r'R$_{\oplus}$')
         tdpy.setp_dict(dicttoii, strgstdvradi, objtexof['Planet Radius (R_Earth) err'][indxcomp].values, r'R$_{\oplus}$')
         
@@ -567,9 +572,11 @@ def retr_dicttoii(toiitarg=None, boolreplexar=False, \
             dicttoii['numb%sstar' % strgelem][0][kk] = indxcompthis.size
         
         tdpy.setp_dict(dicttoii, 'numb%stranstar' % strgelem, dicttoii['numb%sstar' % strgelem][0])
-        tdpy.setp_dict(dicttoii, 'lumistar', dicttoii['radistar'][0]**2 * (dicttoii['tmptstar'][0] / 5778.)**4)
-        tdpy.setp_dict(dicttoii, 'stdvlumistar', dicttoii['lumistar'][0] * np.sqrt((2 * dicttoii['stdvradistar'][0] / dicttoii['radistar'][0])**2 + \
-                                                                                            (4 * dicttoii['stdvtmptstar'][0] / dicttoii['tmptstar'][0])**2))
+        tdpy.setp_dict(dicttoii, 'lumistar', stellar_luminosity_from_radius_temperature(
+            dicttoii['radistar'][0], dicttoii['tmptstar'][0]))
+        tdpy.setp_dict(dicttoii, 'stdvlumistar', dicttoii['lumistar'][0] * quadrature_pair(
+            2 * dicttoii['stdvradistar'][0] / dicttoii['radistar'][0],
+            4 * dicttoii['stdvtmptstar'][0] / dicttoii['tmptstar'][0]))
         
         # predicted mass from radii
         path = pathephe + 'data/exofop_toi_mass_saved.csv'
@@ -900,7 +907,8 @@ def retr_dictexar( \
                 print(strg)
                 raise Exception('')
             
-            stdv = (objtexar['%serr1' % strgvarbexar][indx].values - objtexar['%serr2' % strgvarbexar][indx].values) / 2.
+            stdv = mean_signed_uncertainty(objtexar['%serr1' % strgvarbexar][indx].values,
+                                           objtexar['%serr2' % strgvarbexar][indx].values, divisor=2.)
             
             dictexar[strg][0] = objtexar[strgvarbexar][indx].values
             dictexar['stdv%s' % strg][0] = stdv

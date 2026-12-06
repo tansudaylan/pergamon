@@ -20,6 +20,7 @@ from matplotlib.animation import FuncAnimation, PillowWriter
 import numpy as np
 from scipy.interpolate import PchipInterpolator
 from tdpy.plotting import apply_plot_theme, plot_background_colors
+from tdpy.paths import utc_microsecond_timestamp
 from tdpy.serialization import file_sha256, read_bytes, read_json, write_bytes, write_json
 from tdpy.verbosity import print
 
@@ -384,7 +385,7 @@ def write_mass_radius_series(models, planets, highlighted=(), output_directory=N
         raise ValueError("Invalid figure format or background.")
     if variant not in ("static", "timeseries_radiusmass", "temperature"):
         raise ValueError("Invalid mass-radius variant.")
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+    stamp = utc_microsecond_timestamp()
     stem = stem if stem is not None else f"{variant}_{typeplotback}_{stamp}"
     if not isinstance(stem, str) or not stem or Path(stem).name != stem or stem in (".", ".."):
         raise ValueError("stem must be a filename without directory components.")

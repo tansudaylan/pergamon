@@ -16,6 +16,7 @@ from matplotlib.ticker import FixedLocator, FuncFormatter, LogLocator, MaxNLocat
 import numpy as np
 import pandas as pd
 from tdpy.plotting import apply_plot_theme, plot_background_colors
+from tdpy.paths import utc_microsecond_timestamp
 from tdpy.serialization import file_sha256, read_bytes, read_json, write_bytes, write_json
 from tdpy.verbosity import print
 
@@ -65,8 +66,10 @@ def prepare_exoplanet_population(data, features, *, source="nasa", selection=Non
     if source == "nasa":
         years = pd.to_numeric(frame.get("disc_year", pd.Series(np.nan, index=frame.index)), errors="coerce")
     else:
-        years = pd.to_datetime(frame.get("toi_created", pd.Series(None, index=frame.index)),
-                               errors="coerce", utc=True).dt.year
+        dates = pd.to_datetime(frame.get("toi_created", pd.Series(None, index=frame.index)),
+                               errors="coerce", utc=True).dt.normalize()
+        years = dates.dt.year
+        result["discovery_date"] = dates.where(years.between(1900, 2100))
     result["discovery_year"] = years.where(np.isfinite(years) & years.between(1900, 2100)
                                             & years.eq(np.floor(years)))
     for feature in set(features) | set(selection or {}):
@@ -326,13 +329,16 @@ def _population_figure(population, features, geometry, kind, source, typeplotbac
                         fontsize=font_size)
     apply_plot_theme(figure, typeplotback)
 
-    def update(year=None):
-        active = (np.ones(len(population), dtype=bool) if year is None else
-                  population["discovery_year"].le(year).fillna(False).to_numpy(dtype=bool))
+    def update(moment=None):
+        chronology = "discovery_year" if source == "nasa" else "discovery_date"
+        active = (np.ones(len(population), dtype=bool) if moment is None else
+                  population[chronology].le(moment).fillna(False).to_numpy(dtype=bool))
         for draw in updates:
             draw(active)
         if clock is not None:
-            clock.set_text("" if year is None else f"{'Discovery' if source == 'nasa' else 'TOI catalog'} year {year}")
+            clock.set_text("" if moment is None else
+                           f"Discovery year {moment}" if source == "nasa" else
+                           f"TOI identification date {moment:%Y-%m-%d}")
 
     update()
     return figure, update, masks
@@ -359,7 +365,7 @@ def visualize_exoplanet_population(features=("radius", "mass", "equilibrium_temp
         raise ValueError("Invalid output format or background.")
     if isinstance(bins, bool) or not isinstance(bins, int) or bins < 2:
         raise ValueError("bins must be an integer >=2")
-    time_tag = time_tag or datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+    time_tag = time_tag or utc_microsecond_timestamp()
     if not isinstance(time_tag, str) or not re.fullmatch(r"\d{8}_\d{6}(?:_\d{6})?", time_tag):
         raise ValueError("time_tag must be YYYYMMDD_HHMMSS with optional microseconds")
     if data is None:
@@ -376,10 +382,16 @@ def visualize_exoplanet_population(features=("radius", "mass", "equilibrium_temp
     geometry = {feature: _feature_geometry(population, feature, scales.get(feature, "linear"), bins,
                                            definitions[feature][2])
                 for feature in features}
-    dated = population["discovery_year"].dropna()
+    chronology = "discovery_year" if source == "nasa" else "discovery_date"
+    dated = population[chronology].dropna()
     if animated and dated.empty:
         raise ValueError("Discovery/catalog dates are required for animations.")
-    years = list(range(int(dated.min()) - 1, int(dated.max()) + 1)) if len(dated) else []
+    if source == "nasa":
+        moments = list(range(int(dated.min()) - 1, int(dated.max()) + 1)) if len(dated) else []
+    else:
+        moments = sorted(dated.unique())
+        if moments:
+            moments.insert(0, moments[0] - pd.Timedelta(days=1))
     specifications = [("corner", features)]
     specifications += [("histogram", (feature,)) for feature in features]
     specifications += [("pairwise", pair) for pair in combinations(features, 2)]
@@ -399,7 +411,7 @@ def visualize_exoplanet_population(features=("radius", "mass", "equilibrium_temp
         if animated:
             expected.append(animation)
     for output in expected:
-        if output.exists():
+        if output.exists() or output.is_symlink():
             raise FileExistsError(f"Refusing to overwrite {output}")
     original_hash = file_sha256(__file__)
     directory.mkdir(parents=True, exist_ok=True)
@@ -418,9 +430,9 @@ def visualize_exoplanet_population(features=("radius", "mass", "equilibrium_temp
                 print(f"Writing to {static_path}...")
                 figure.savefig(static_path, dpi=300, facecolor=figure.get_facecolor())
                 if animated:
-                    update(years[0])
-                    animation = FuncAnimation(figure, lambda index: update(years[index]),
-                                               frames=len(years), interval=500, blit=False)
+                    update(moments[0])
+                    animation = FuncAnimation(figure, lambda index: update(moments[index]),
+                                               frames=len(moments), interval=500, blit=False)
                     print(f"Writing to {animation_path}...")
                     animation.save(animation_path, writer=PillowWriter(fps=2), dpi=90,
                                    savefig_kwargs={"facecolor": figure.get_facecolor()})
@@ -431,17 +443,19 @@ def visualize_exoplanet_population(features=("radius", "mass", "equilibrium_temp
                           "animation": str(animation_path) if animated else None,
                           "eligible_rows": int(valid.sum()),
                           "highlighted_rows": int((valid & population["highlighted"]).sum()),
-                          "frame_counts": [int((valid & population["discovery_year"].le(year).fillna(False)).sum())
-                                           for year in years] if animated else []})
+                          "frame_counts": [int((valid & population[chronology].le(moment).fillna(False)).sum())
+                                           for moment in moments] if animated else []})
     if file_sha256(__file__) != original_hash:
         raise RuntimeError("Population renderer changed during generation.")
     manifest = {"features": features, "source": source, "source_sha256": original_hash,
                 "feature_definitions": {feature: definitions[feature] for feature in features},
                 "provenance": provenance, "selection": selection or {}, "selected_rows": len(population),
-                "undated_rows": int(population["discovery_year"].isna().sum()),
+                "undated_rows": int(population[chronology].isna().sum()),
                 "highlighted_rows": int(population["highlighted"].sum()),
-                "chronology": "discovery year" if source == "nasa" else "TOI catalog creation year",
-                "years": years, "scales": {feature: config["scale"] for feature, config in geometry.items()},
+                "chronology": "discovery year" if source == "nasa" else "TOI identification date",
+                "years": moments if source == "nasa" else [moment.year for moment in moments],
+                "dates": [] if source == "nasa" else [moment.strftime("%Y-%m-%d") for moment in moments],
+                "scales": {feature: config["scale"] for feature, config in geometry.items()},
                 "histogram_edges": {feature: config["edges"].tolist() for feature, config in geometry.items()},
                 "four_feature_roles": "Input-combination order gives x, y, marker area, color; highlights have 3x marker area.",
                 "views": views, "selected_catalog": str(catalog_path),

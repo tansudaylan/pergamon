@@ -45,12 +45,68 @@ def test_derived_quantities_exclude_reported_limits():
     assert np.isnan(result.loc[2, "escape_velocity_km_s"])
 
 
+def test_demographic_selections_reuse_finite_pair_mask(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from tdpy.statistics import finite_pair_mask
+
+    planets = pd.DataFrame({
+        'pl_masse': [1., 2., -1., np.nan, 4., 5., 6., 7.],
+        'pl_masselim': [0, 0, 0, 0, 0, 1, 0, 0],
+        'pl_rade': [1., 2., 1., 1., np.inf, 2., 2., 2.],
+        'pl_radelim': [0] * 8,
+        'pl_orbper': [10., 0., 5., 7., 9., 10., np.nan, 20.],
+        'pl_insol': [1., np.nan, 1., 1., 1., 1., -1., 2.],
+    })
+    original = planets.copy(deep=True)
+    figures = {}
+
+    def capture(figure, path, source_note):
+        collection = figure.axes[0].collections[0]
+        figures[path.name.split('_2026')[0]] = (
+            collection.get_offsets().copy(), collection.get_array().copy())
+        demographics.plt.close(figure)
+
+    monkeypatch.setattr(demographics, '_save_figure', capture)
+    monkeypatch.setattr(demographics, 'finite_pair_mask',
+                        lambda first, second: np.isfinite(first) & np.isfinite(second))
+    expected = demographics.add_demographic_quantities(planets)
+    demographics.plot_exoplanet_demographics(planets, tmp_path, time_tag='20261125_120000')
+    expected_figures = figures.copy()
+    figures.clear()
+
+    shared = Mock(wraps=finite_pair_mask)
+    monkeypatch.setattr(demographics, 'finite_pair_mask', shared)
+    actual = demographics.add_demographic_quantities(planets)
+    demographics.plot_exoplanet_demographics(planets, tmp_path, time_tag='20261125_120001')
+
+    pd.testing.assert_frame_equal(actual, expected)
+    pd.testing.assert_frame_equal(planets, original)
+    assert shared.call_count == 5
+    assert figures.keys() == expected_figures.keys()
+    for name in figures:
+        for value, reference in zip(figures[name], expected_figures[name]):
+            np.testing.assert_array_equal(value, reference)
+    np.testing.assert_array_equal(figures['exoplanet_mass_radius_density'][0],
+                                  [[1., 1.], [2., 2.], [6., 2.], [7., 2.]])
+    assert figures['exoplanet_cosmic_shoreline'][0].shape == (2, 2)
+    assert figures['exoplanet_period_radius'][1].sum() == 5
+
+
 def test_repeated_demographic_plots_preserve_earlier_outputs(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from tdpy.paths import utc_microsecond_timestamp
+
+    assert demographics.utc_microsecond_timestamp is utc_microsecond_timestamp
+    shared_time = Mock(side_effect=["20261124_120102_000003", "20261124_120102_000004"])
+    monkeypatch.setattr(demographics, "utc_microsecond_timestamp", shared_time)
     planets = pd.DataFrame({"pl_masse": [1.0], "pl_rade": [1.0],
                             "pl_orbper": [365.25], "pl_insol": [1.0]})
     first = demographics.plot_exoplanet_demographics(planets, tmp_path)
     original = {path: path.read_bytes() for path in first.values()}
     second = demographics.plot_exoplanet_demographics(planets, tmp_path)
+    assert shared_time.call_count == 2
+    assert all("20261124_120102_000003" in path.name for path in first.values())
+    assert all("20261124_120102_000004" in path.name for path in second.values())
     assert set(first.values()).isdisjoint(second.values())
     assert all(path.read_bytes() == content for path, content in original.items())
     tag = "20261025_203000"
@@ -61,7 +117,23 @@ def test_repeated_demographic_plots_preserve_earlier_outputs(tmp_path, monkeypat
     before = {path: path.read_bytes() for path in tmp_path.iterdir()}
     with pytest.raises(FileExistsError):
         demographics.plot_exoplanet_demographics(planets, tmp_path, time_tag=tag)
+    assert shared_time.call_count == 2
     assert {path: path.read_bytes() for path in tmp_path.iterdir()} == before
+
+
+def test_dark_demographic_plots_preserve_same_timestamp_white_outputs(tmp_path):
+    planets = pd.DataFrame({'pl_masse': [1.0, 2.0], 'pl_rade': [1.0, 1.4],
+                            'pl_orbper': [10.0, 20.0], 'pl_insol': [1.0, 2.0]})
+    white = demographics.plot_exoplanet_demographics(planets, tmp_path, time_tag='20261129_120000')
+    original = {key: path.read_bytes() for key, path in white.items()}
+    dark = demographics.plot_exoplanet_demographics(
+        planets, tmp_path, time_tag='20261129_120000', typevisuback='dark'
+    )
+    for key in white:
+        assert white[key].read_bytes() == original[key]
+        assert 'darktheme' not in white[key].stem.split('_')
+        assert 'darktheme' in dark[key].stem.split('_')
+        np.testing.assert_array_equal(mpimg.imread(dark[key])[0, 0], (0, 0, 0, 1))
 
 
 @pytest.mark.parametrize("time_tag", ["../outside", "", "20261025", 123])

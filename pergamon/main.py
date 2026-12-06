@@ -17,6 +17,9 @@ from pcat.fixed import sample_posterior
 from tdpy import summgene 
 from tdpy.paths import make_directory
 from tdpy.population import partition_classified_population, subset_population
+from tdpy.statistics import scalar_percentiles
+
+from tdpy.astro import tess_bjd_reference
 
 from .paths import get_data_path, get_repository_path, get_visuals_path
 
@@ -803,7 +806,7 @@ def init( \
         if gdat.typeanls.startswith('toii'):
             
             # replace BJD with TESS-truncated BJD (TBJD)
-            gdat.dictpopl['totl']['epocmtraplantess'] = gdat.dictpopl['totl']['epocmtra%s' % strgelem][0] - 2457000
+            gdat.dictpopl['totl']['epocmtraplantess'] = gdat.dictpopl['totl']['epocmtra%s' % strgelem][0] - tess_bjd_reference()
             
             listkeys = list(gdat.dictpopl['totl'].keys())
 
@@ -2251,8 +2254,9 @@ def init( \
                     
                     postslop = -1. / np.tan(featpost[:, 0])
                     medislop = np.median(postslop)
-                    lowrslop = np.median(postslop) - np.percentile(postslop, 16)
-                    upprslop = np.percentile(postslop, 84) - np.median(postslop)
+                    lower_slop, upper_slop = scalar_percentiles(postslop, (16, 84))
+                    lowrslop = medislop - lower_slop
+                    upprslop = upper_slop - medislop
                     titl = r'PCC = %.3g, Slope: %.3g $\substack{+%.2g \\ -%.2g}$' % (listcoef[n, m], medislop, upprslop, lowrslop)
                     axis.set_title(titl)
                     axis.set_xlabel(listlablfeat[k][n][0])

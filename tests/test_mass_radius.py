@@ -176,6 +176,25 @@ def test_discovery_animation_reveals_measured_highlights_with_asymmetric_errors(
     plt.close(figure)
 
 
+@pytest.mark.parametrize("stem", [None, "custom"])
+def test_mass_radius_export_reuses_shared_generated_tag(tmp_path, monkeypatch, stem):
+    from unittest.mock import Mock
+    from pergamon import mass_radius
+    from tdpy.paths import utc_microsecond_timestamp
+
+    assert mass_radius.utc_microsecond_timestamp is utc_microsecond_timestamp
+    tag = "20261124_120102_000003"
+    shared_time = Mock(return_value=tag)
+    monkeypatch.setattr(mass_radius, "utc_microsecond_timestamp", shared_time)
+    planets, highlights = select_discovery_planets(example_rows(), highlight_hosts=["Custom"])
+    models = {"Cool": np.array([[1., 1.], [10., 2.]])}
+    write_mass_radius_series(models, planets, highlights, tmp_path, variant="static", stem=stem)
+    shared_time.assert_called_once_with()
+    expected_stem = stem if stem is not None else f"static_white_{tag}"
+    assert (tmp_path / f"{expected_stem}.json").is_file()
+    assert (tmp_path / f"{expected_stem}.png").is_file()
+
+
 @pytest.mark.parametrize("variant", ["static", "timeseries_radiusmass", "temperature"])
 def test_export_variants_preserve_inputs_and_refuse_overwrite(tmp_path, variant):
     import json

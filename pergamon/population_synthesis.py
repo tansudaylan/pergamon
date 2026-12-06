@@ -3,10 +3,15 @@
 import numpy as np
 import tdpy
 from tdpy import summgene
+from tdpy.astro import days_per_julian_year
 from tdpy.numerics import has_masked_or_complex_values
+from tdpy.exoplanet import inclination_from_cosine
+
 import chalcedon
 from tdpy.verbosity import print, tqdm
 from .catalogs import retr_dictpopltic8
+
+JULIAN_YEAR_DAYS = days_per_julian_year()  # [day]
 
 def retr_dictpoplstarcomp( \
                           # type of target systems
@@ -633,15 +638,15 @@ def retr_dictpoplstarcomp( \
         for k in tqdm(range(numbstar)):
             
             dictpopl[strgbody][namepoplstartotl]['boolelik'][0][k] = np.where( \
-                                                                              (dictpopl[strglimb][namepopllimbtotl]['pericomp'][0][dictindx[strglimb][strgbody][k]] > 0.5 * 365.25) & \
-                                                                              (dictpopl[strglimb][namepopllimbtotl]['pericomp'][0][dictindx[strglimb][strgbody][k]] < 2. * 365.25) & \
+                                                                              (dictpopl[strglimb][namepopllimbtotl]['pericomp'][0][dictindx[strglimb][strgbody][k]] > 0.5 * JULIAN_YEAR_DAYS) & \
+                                                                              (dictpopl[strglimb][namepopllimbtotl]['pericomp'][0][dictindx[strglimb][strgbody][k]] < 2. * JULIAN_YEAR_DAYS) & \
                                                                               (dictpopl[strglimb][namepopllimbtotl]['radicomp'][0][dictindx[strglimb][strgbody][k]] > 0.5) & \
                                                                               (dictpopl[strglimb][namepopllimbtotl]['radicomp'][0][dictindx[strglimb][strgbody][k]] < 2.) \
                                                                              )[0].size > 0
             
             dictpopl[strgbody][namepoplstartotl]['booljlik'][0][k] = np.where( \
-                                                                        (dictpopl[strglimb][namepopllimbtotl]['pericomp'][0][dictindx[strglimb][strgbody][k]] > 0.5 * 11.86 * 365.25) & \
-                                                                        (dictpopl[strglimb][namepopllimbtotl]['pericomp'][0][dictindx[strglimb][strgbody][k]] < 2. * 11.86 * 365.25) & \
+                                                                        (dictpopl[strglimb][namepopllimbtotl]['pericomp'][0][dictindx[strglimb][strgbody][k]] > 0.5 * 11.86 * JULIAN_YEAR_DAYS) & \
+                                                                        (dictpopl[strglimb][namepopllimbtotl]['pericomp'][0][dictindx[strglimb][strgbody][k]] < 2. * 11.86 * JULIAN_YEAR_DAYS) & \
                                                                         (dictpopl[strglimb][namepopllimbtotl]['radicomp'][0][dictindx[strglimb][strgbody][k]] > 0.6 * 11.2) & \
                                                                         (dictpopl[strglimb][namepopllimbtotl]['radicomp'][0][dictindx[strglimb][strgbody][k]] < 1.5 * 11.2) \
                                                                              )[0].size > 0
@@ -708,7 +713,7 @@ def retr_dictpoplstarcomp( \
                     raise Exception('')
 
             # orbital inclinations of the companions
-            dictpopl[strglimb][namepopllimbtotl]['inclcomp'] = [180. / np.pi * np.arccos(dictpopl[strglimb][namepopllimbtotl]['cosicomp'][0]), 'degree']
+            dictpopl[strglimb][namepopllimbtotl]['inclcomp'] = [inclination_from_cosine(dictpopl[strglimb][namepopllimbtotl]['cosicomp'][0], scale_first=True), 'degree']
             
             dictpopl[strglimb][namepopllimbtotl]['inclcomp'][0] = 90. + (dictpopl[strglimb][namepopllimbtotl]['inclcomp'][0] - 90.) * \
                                                                             (2 * np.random.randint(2, size=dictpopl[strglimb][namepopllimbtotl]['cosicomp'][0].size) - 1.)

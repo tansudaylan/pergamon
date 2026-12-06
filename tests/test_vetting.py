@@ -8,6 +8,28 @@ import pergamon
 from pergamon import vetting
 
 
+@pytest.mark.parametrize('verbosity', ['0', '1'])
+def test_candidate_vetting_reuses_local_timestamp(verbosity, monkeypatch, capsys):
+    from datetime import datetime
+    from unittest.mock import Mock
+    import tdpy.paths as paths
+
+    monkeypatch.setenv('TDPY_VERBOSITY', verbosity)
+    instant = datetime(2026, 3, 8, 1, 59, 59)
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = instant
+    monkeypatch.setattr(paths, 'datetime', clock)
+    assert vetting.local_second_timestamp is paths.local_second_timestamp
+    shared = Mock(wraps=paths.local_second_timestamp)
+    monkeypatch.setattr(vetting, 'local_second_timestamp', shared)
+    with pytest.raises(ValueError, match='Supply only one'):
+        vetting.run_candidate_vetting(dictinpt={}, dicttroiinpt={})
+    expected = f'Candidate vetting initialized at {instant.strftime("%Y%m%d_%H%M%S")}...\n'
+    assert capsys.readouterr().out == (expected if verbosity == '1' else '')
+    shared.assert_called_once_with()
+    clock.now.assert_called_once_with()
+
+
 def test_summarize_vetting_result_preserves_classifier_metrics():
     result = {
         'typesyst': 'PlanetarySystem',

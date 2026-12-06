@@ -20,9 +20,17 @@ inherit an enclosing TDpy `plot_style()` theme.
 
 Run `python -m pergamon.exoplanet_catalog` after setting `PERGAMON_PATH` to download current NASA Exoplanet Archive default planetary-system solutions. Pergamon writes UTC-tagged planet, host-system, all-pair, and neighboring-pair CSVs under `$PERGAMON_PATH/data/`. Existing snapshots are retained. Pass `--limit N` for a partial download. A partial host cannot establish whether an inner or outer companion is absent. Archive row URLs and retrieval times are included with each planet.
 
-The planet table keeps published values and their limit flags. It adds Galactic coordinates from the measured sky position, a Keplerian semimajor axis, planetary Hill radius, Safronov number, and an eccentricity-only lower bound on angular-momentum deficit. These orbital quantities require reported true mass (`pl_masse`), not the archive's best mass (`pl_bmasse`, which may be a minimum mass). Null or upper/lower-limited inputs leave derived values blank. Invariant-plane inclinations are not supplied by the archive, so full angular-momentum deficit requires measured orbital orientations.
+The planet table keeps published values and their limit flags. It adds Galactic coordinates from the measured sky position, a Keplerian semimajor axis, planetary Hill radius, Safronov number, and an eccentricity-only lower bound on angular-momentum deficit. The Safronov number uses $\frac12(v_{\rm esc}/v_{\rm orb})^2$ with $v_{\rm orb}^2=GM_\star/a$. These orbital quantities require reported true mass (`pl_masse`), not the archive's best mass (`pl_bmasse`, which may be a minimum mass). Null or upper/lower-limited inputs leave derived values blank. Invariant-plane inclinations are not supplied by the archive, so full angular-momentum deficit requires measured orbital orientations.
 
-For host activity and stellar-wind quantities, supply independently measured CSV files using `--host-measurements` (`hostname`, `source_reference`, plus any of `host_xuv_luminosity_erg_s`, `host_convective_turnover_days`, `host_alfven_radius_stellar_radii`, and `host_flare_rate_per_day`). The supplied XUV luminosity and orbital scale yield XUV flux. Measured rotation and turnover periods yield Rossby number. An independently measured Alfvén radius is converted to astronomical units. Use `--orbital-orientations` (`pl_name`, `inclination_invariable_plane_deg`, `source_reference`) for full angular-momentum deficit. These values remain blank unless supported by measured inputs.
+Each pair table includes `mutual_hill_radius_au`, computed from the mean of the two star-only Keplerian semimajor axes and their summed true planet masses. `mutual_hill_separation` is the dimensionless orbital separation in mutual Hill radii. It uses Ephesos's rounded Earth-to-solar mass ratio, while the radius uses Astropy's mass units. Both require measured, ordered periods and positive true masses and stellar mass. For a pair, unequal valid stellar-mass values leave the adopted mass and both Hill quantities blank; a single valid value is retained. This comparison does not assess whether the measurements agree within their uncertainties. Earlier exports may instead have used the first available value.
+
+`pergamon.exoplanet_catalog.add_rubin_host_magnitudes` adds synthetic host-star AB magnitudes for supplied spectra and Rubin throughput curves. Supply a catalog with `hostname`, a dictionary keyed by exact host name with `wavelength_angstrom`, `flux_lambda` in erg/s/cm²/Angstrom, and `source_reference`, and a dictionary of `u`, `g`, `r`, `i`, `z`, or `y` curves as `(wavelength_angstrom, response)` pairs. Pass a nonblank `throughput_reference` naming the curve version. The photon-weighted integration uses the supplied spectral and filter grids. Results are repeated for planets around the same host, with spectrum and throughput references retained. Hosts without spectra and bands not covered by a spectrum stay blank. The function refuses to replace existing result columns. Optional `flux_error_lambda` values supply independent 1-sigma errors on the original spectral samples. Alternatively, `flux_covariance_lambda` supplies a symmetric positive-semidefinite covariance matrix in squared flux-density units. Do not supply both. The first-order magnitude errors propagate the supplied uncertainties through interpolation but exclude throughput and flux-calibration errors. They do not include covariance between output bands. Missing errors stay blank. The function does not retrieve spectra or provide the planets' own magnitudes. Complete coverage of known hosts is not yet available.
+
+For the full catalog builder, provide `rubin_host_spectra`, `rubin_passbands`, and `rubin_throughput_reference` together to `build_exoplanet_catalogs`. These are the same inputs accepted by `add_rubin_host_magnitudes`; the resulting host magnitudes and source references appear in the planet table. Omitting all three preserves the default catalog, and incomplete input sets are rejected.
+
+For host activity and stellar-wind quantities, supply independently measured CSV files using `--host-measurements` (`hostname`, `source_reference`, plus any of `host_xuv_luminosity_erg_s`, `host_convective_turnover_days`, `host_alfven_radius_stellar_radii`, and `host_flare_rate_per_day`). The supplied XUV luminosity and orbital scale yield XUV flux. Measured rotation and turnover periods yield Rossby number. An independently measured Alfvén radius is converted to astronomical units. The host-feature join rejects existing columns it would otherwise replace or duplicate. Use `--orbital-orientations` (`pl_name`, `inclination_invariable_plane_deg`, `source_reference`) for full angular-momentum deficit. These values remain blank unless supported by measured inputs.
+
+For a separate empirical Rossby estimate, pass `--main-sequence-hosts` with a CSV containing exact `hostname` and `source_reference` columns. Each row asserts an independently sourced main-sequence classification; Pergamon does not verify that classification. For those hosts, `host_turnover_wright2018_days` uses the mass relation in [Wright et al. (2018), equation 6](https://doi.org/10.1093/mnras/sty1670), and `host_rossby_wright2018` divides the measured rotation period by that estimate. The fit applies to $0.08 < M_\star/M_\odot < 1.36$, uses main-sequence mass estimates based on a 1 Gyr isochrone, assumes a universal activity-rotation relation, and has a reported 0.055 dex RMS dispersion in log turnover time. Mass or rotation limits and nonfinite inputs are excluded. Results are model estimates, not direct turnover measurements, and no uncertainty is propagated. They remain distinct from `host_rossby_number` and retain the supplied classification reference in `host_main_sequence_source_reference`.
 
 To calculate a model-dependent envelope-loss timescale, also provide `--atmospheric-loss-parameters` with `pl_name`, `envelope_mass_fraction`, `xuv_radius_ratio`, `heating_efficiency`, `roche_lobe_correction`, and `source_reference`. Using measured true planet mass and radius and the host XUV flux, the catalog calculates the energy-limited rate
 
@@ -37,7 +45,7 @@ python -m pergamon.exoplanet_catalog \
 ```
 
 Host measurements and orbital orientations require nonblank source references.
-Pass `--aegis-radio-predictions` to join an Aegis `Output Tables/all.csv` file. Pergamon maps its `Name`, `Max. Frequency [MHz]`, and `Max. Flux Density [Jy]` columns to each matching planet and retains the available lower/upper uncertainty columns. Every prediction name must match exactly one NASA catalog row. The exported planet row records the input filename and SHA-256. This option ingests an existing prediction table and does not rerun Aegis. Check the Aegis README for model-version and archived-output caveats before interpreting its predictions.
+Pass `--aegis-radio-predictions` to join an Aegis `Output Tables/all.csv` file. Pergamon maps its `Name`, `Max. Frequency [MHz]`, and `Max. Flux Density [Jy]` columns to each matching planet and retains the available lower/upper uncertainty columns. Blank uncertainties remain missing, while invalid nonblank values are rejected. Every prediction name must match exactly one NASA catalog row. The exported planet row records the input filename and SHA-256. This option ingests an existing prediction table and does not rerun Aegis. Check the Aegis README for model-version and archived-output caveats before interpreting its predictions.
 
 Host measurements and orbital orientations require nonblank source references.
 Empty or whitespace-only references are rejected before quantities are derived.
@@ -57,7 +65,23 @@ the raw archive columns, but cannot establish orbital order, prove a companion
 absent, or make a system eligible for the complete-neighbor table. Known finite
 pair orderings remain available even when another planet's period is unknown.
 
-The archive supplies published transmission, eclipse, and direct-imaging spectrum counts. `pergamon.exoplanet_catalog.load_mast_spectra(planet_name)` retrieves a real Exo.MAST curated-spectra file list with file URLs. Additional source-identified atmosphere observations can be joined with `--atmosphere-observations` using `pl_name`, `source`, `observation_id`, and `source_url`. Unmatched names remain visible in the long-form observation table. Automatic ExoAtmospheres and MAST EAOT ingestion is not configured. Counts from those sources remain blank unless their records are supplied.
+The archive supplies published transmission, eclipse, and direct-imaging spectrum counts. `pergamon.exoplanet_catalog.load_mast_spectra(planet_name)` retrieves an Exo.MAST curated-spectra file list with file URLs. To include selected lists in a snapshot, pass `--mast-spectrum-planet 'WASP-39 b'`; repeat the option for other exact names present in the downloaded NASA catalog. The query table records each request URL, response text and hash, retrieval time, and returned file count. A failed or unresolved request stops the run instead of being treated as an empty result. These are curated Exo.MAST files, not MAST EAOT records.
+
+Additional source-identified atmosphere observations can be joined with `--atmosphere-observations` using `pl_name`, `source`, `observation_id`, and `source_url`. The planet-table count is the number of supplied matching records, not a complete census. Planets without supplied records stay blank, even when a successful selected file-list query returns zero files. Unmatched names remain visible in the long-form observation table.
+
+Pass `--eaot` to join the NExScI subset of STScI's [Exoplanet Atmosphere Observability Table](https://catalogs.mast.stsci.edu/docs/eaot.html). Its 1.5 and 5 micron emission and K-band transmission SNR values are relative to HD 209458 b, not measured atmospheric properties or absolute detection significances. Matching uses exact planet names; unmatched rows stay blank and are retained in a separate source table. The snapshot keeps the original EAOT count and data responses, their hashes, URLs, retrieval time, and match counts. It requires the count and returned row count to agree and rejects catalogs above the API's 20,000-row single-page limit; this check cannot establish a transactionally consistent catalog if the source changes between requests.
+
+Add `--resolve-eaot-nasa-aliases` to query NASA's [System Aliases service](https://exoplanetarchive.ipac.caltech.edu/docs/sysaliases.html) for unmatched EAOT names. A match requires an explicitly identified planet and a unique, unclaimed name in the NASA catalog. A source resolving to an already exact-matched planet is recorded as `nasa_duplicate_exact` and does not replace that row. The source table retains resolved names, match status, and response hashes; the snapshot also saves the query table and raw responses. The option makes one request per unmatched name and stops on a failed or malformed response.
+
+The 2026 November 29 snapshot contains 6,503 EAOT rows and 6,473 NASA planets, with 6,445 exact matches. Of the 58 remaining EAOT names, 51 resolve to NASA names absent from that planet snapshot, six are not found by the alias service, and one resolves to a planet already matched by exact name. These outcomes do not establish why a source is absent or guarantee full catalog coverage.
+
+Install `.[atmospheres]` from this checkout and pass `--exoatmospheres` to retrieve the IAC [ExoAtmospheres table](https://research.iac.es/proyecto/exoatmospheres/table.php). The snapshot retains the original HTML, its hash, and separate planet and feature tables with links to IAC's per-planet references. Feature rows preserve the source's labels and statuses, including contradictory reports, theoretical predictions, and entries without a status. Their count is a count of listed labels, not independent observations or confirmed atmospheric constituents. Exact names take precedence, followed by unambiguous one-to-one matches using aliases listed by IAC. The source name, archive name, and match method are retained. Ambiguous and unmatched entries remain unresolved. These source aliases are not independently validated, and the community-curated table may be incomplete.
+
+Add `--resolve-exoatmospheres-nasa-aliases` to query NASA's [System Aliases service](https://exoplanetarchive.ipac.caltech.edu/docs/sysaliases.html) for the remaining unmatched IAC names. The service returns a whole system, so the join requires its explicit requested-planet marker and a unique, unclaimed archive planet. Host-only, unresolved, conflicting, and absent-catalog results remain unmatched. Every response is retained with its URL, hash, and final match status. This option makes one network request per unresolved name and stops on a failed or malformed response.
+
+Also pass `--resolve-exoatmospheres-nasa-alternates` to query the displayed, comma-separated IAC alternate names when the primary NASA lookup is unresolved or absent from the archive. URL-encoded display variants are skipped. Multiple NASA planet identities or competition for an already-matched planet remain ambiguous. This option makes additional network requests and retains every response separately; the IAC alternative-name association itself is not independently verified.
+
+Add `--exoatmospheres-report-planet 'WASP-39 b'` to retrieve the detailed molecular reports for a selected exact IAC name. Repeat the option for other planets. The separate report table keeps each source-listed feature, status, instrument, note, and publication link together; conflicting reports remain separate. The snapshot also retains each requested page and its hash. These are the database's attributed reports, not a reconciliation or independent assessment of the underlying papers. Other report categories and unrequested planets are not retrieved.
 
 For curated files that explicitly label the four-column transmission format,
 I can also read the measured spectrum through Exo.MAST's
@@ -286,7 +310,7 @@ python examples/visualize_exoplanet_population.py --source toi --download \
 	--features radius orbital_period --typeplotback dark
 ```
 
-The cache is under `$PERGAMON_PATH/data/population_visualization`; figures and
+The cache is under `$PERGAMON_PATH/data/population_visualization`. Figures and
 manifests default to `$PERGAMON_PATH/visuals/population`. Both sources retain the
 query, retrieval time, and response hash. Outputs have UTC timestamps and refuse
 to overwrite existing files. Use `typefileplot="pdf"` for PDF static figures,
@@ -294,12 +318,14 @@ to overwrite existing files. Use `typefileplot="pdf"` for PDF static figures,
 output. The returned dictionary contains the selected table, per-view paths,
 counts, and the manifest path.
 
-Confirmed-planet animations use discovery year. TOI animations use catalog
-creation year, explicitly labeled as such. Current feature values appear at
-those dates, rather than reconstructing historical measurement availability.
+Confirmed-planet animations use discovery year. TOI animations use distinct
+calendar dates from the archive's `toi_created` field. The [archive defines that field](https://exoplanetarchive.ipac.caltech.edu/docs/API_TOI_columns.html)
+as the date the TESS Project identified the object, not necessarily its public
+alert date or the discovery date of a confirmed planet. Current feature values
+appear at that date or year, rather than reconstructing historical measurement availability.
 Undated rows remain in static plots but not animations. Axes, histogram edges,
 marker-size mapping, and color range stay fixed across frames. The catalog
-includes heterogeneous literature values and assumptions; these plots describe
+includes heterogeneous literature values and assumptions. These plots describe
 catalog entries without correcting for survey selection or feature uncertainty.
 
 The generated four-feature example contains 6,451 catalog rows, including five
@@ -307,10 +333,10 @@ TOI-1233 planets. Its four-feature panel has 1,655 complete cases. See the
 [corner plot](visuals/population/exoplanet_population_nasa_20261103_011513_corner.png),
 [four-feature view](visuals/population/exoplanet_population_nasa_20261103_011513_four_radius_mass_equilibrium_temperature_age.png),
 [animated four-feature view](visuals/population/exoplanet_population_nasa_20261103_011513_four_radius_mass_equilibrium_temperature_age_timeseries.gif),
-and [manifest](visuals/population/exoplanet_population_nasa_20261103_011513_manifest.json).
+and [manifest](data/population/exoplanet_population_nasa_20261103_011513_manifest.json).
 The [dark TOI example](visuals/population/exoplanet_population_toi_20261103_011606_corner.png)
 uses radius and period, with its own
-[manifest](visuals/population/exoplanet_population_toi_20261103_011606_manifest.json).
+[manifest](data/population/exoplanet_population_toi_20261103_011606_manifest.json).
 
 ## Exoplanet demographics
 
@@ -402,7 +428,7 @@ The example provides no estimate of performance on observed candidates.
 
 `pergamon.estimate_occurrence_rate(detected, detection_efficiency)` estimates the fraction of surveyed targets hosting an event. Provide one zero-or-one detection flag and one independently determined detection probability per target. For example, detections `[1, 0, 0]` and efficiencies `[1, 0.5, 0.5]` yield a maximum-likelihood occurrence fraction of about 0.67. These numbers illustrate the calculation and are not observational results. `pergamon.log_likelihood_occurrence_rate` evaluates the same model for posterior inference.
 
-The likelihood assumes at most one event per target, independent targets, and known detection efficiencies. Its default has no false positives; pass per-target false-positive probabilities when they are measured or estimated. Classification alone does not establish detection efficiency. `pergamon.partition_classified_population` groups relevant and irrelevant targets by positive and negative classifications, including true and false positives and negatives, without inferring an occurrence rate from those groups.
+The likelihood assumes at most one event per target, independent targets, and known detection efficiencies. Its default has no false positives. Pass per-target false-positive probabilities when they are measured or estimated. Classification alone does not establish detection efficiency. `pergamon.partition_classified_population` groups relevant and irrelevant targets by positive and negative classifications, including true and false positives and negatives, without inferring an occurrence rate from those groups.
 
 For simulated recovery labels, `pergamon.estimate_detection_performance(true_labels, recovered_labels)` reports completeness, false-discovery rate, and false-positive rate. `pergamon.estimate_occurrence_rate_from_simulated_labels(detected, true_labels, recovered_labels)` estimates the expected true detections as `N_detected * (1 - FDR)`, then divides by completeness and the surveyed sample size. It returns the corrected occurrence fraction and all three classification metrics. This count correction assumes the simulated class balance represents the survey and that recovery is uniform across its targets. False-discovery rate is not the per-target probability of a false detection. For target-dependent recovery, use `estimate_occurrence_rate` with per-target efficiencies and false-positive probabilities in its Bernoulli likelihood.
 
@@ -458,5 +484,5 @@ Pergamon produces marginal distributions, feature-pair comparisons, and populati
 
 ## Name
 
-The name refers to [Pergamon](https://en.wikipedia.org/wiki/Pergamon), the ancient city at modern Bergama, Turkey, known for its library. I use the name for a package that brings astronomical catalogs together and compares the populations they describe.
+The name refers to [Pergamon](https://whc.unesco.org/en/list/1457/), the ancient city at modern Bergama, Turkey, known for its library. I use the name for a package that brings astronomical catalogs together and compares the populations they describe.
 

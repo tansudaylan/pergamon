@@ -6,6 +6,60 @@ import pytest
 from pergamon.vetting_workflow import synthetic_target_truth, validated_classification
 
 
+def test_vetting_initialization_reuses_local_timestamp(monkeypatch):
+    import ast
+    from datetime import datetime
+    from pathlib import Path
+    from unittest.mock import Mock
+    import pergamon.vetting_workflow as workflow
+    import tdpy.paths as paths
+    from tdpy.verbosity import print
+
+    source = Path(workflow.__file__)
+    print(f'Reading from {source}...')
+    tree = ast.parse(source.read_text())
+    assignment, = [node for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                   and len(node.targets) == 1 and isinstance(node.targets[0], ast.Attribute)
+                   and node.targets[0].attr == 'strgtimestmp']
+    instant = datetime(2026, 3, 8, 1, 59, 59)
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = instant
+    monkeypatch.setattr(paths, 'datetime', clock)
+    assert workflow.local_second_timestamp is paths.local_second_timestamp
+    shared = Mock(wraps=paths.local_second_timestamp)
+    state = SimpleNamespace()
+    exec(compile(ast.Module(body=[assignment], type_ignores=[]), str(source), 'exec'),
+         {'gdat': state, 'local_second_timestamp': shared})
+    assert state.strgtimestmp == instant.strftime('%Y%m%d_%H%M%S')
+    assert type(state.strgtimestmp) is str
+    shared.assert_called_once_with()
+    clock.now.assert_called_once_with()
+
+
+def test_vetting_plot_offset_reuses_tess_epoch():
+    import ast
+    from pathlib import Path
+    from unittest.mock import Mock
+    import pergamon.vetting_workflow as workflow
+    from tdpy.astro import tess_bjd_reference
+    from tdpy.verbosity import print
+
+    source = Path(workflow.__file__)
+    print(f'Reading from {source}...')
+    tree = ast.parse(source.read_text(), filename=str(source))
+    assignment = next(node for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                      and any(isinstance(target, ast.Attribute) and target.attr == 'timeoffs'
+                              for target in node.targets))
+    assert workflow.tess_bjd_reference is tess_bjd_reference
+    shared = Mock(wraps=tess_bjd_reference)
+    state = SimpleNamespace()
+    exec(compile(ast.Module(body=[assignment], type_ignores=[]), str(source), 'exec'),
+         {'gdat': state, 'tess_bjd_reference': shared})
+    assert state.timeoffs == 2457000.0
+    assert type(state.timeoffs) is float
+    shared.assert_called_once_with()
+
+
 def test_synthetic_truth_uses_each_class_local_target_including_negatives():
     def population(first, second):
         return {

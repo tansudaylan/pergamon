@@ -6,6 +6,82 @@ import pytest
 from pergamon import catalogs
 
 
+@pytest.mark.parametrize('dtype', [np.float32, np.float64, np.int64, np.uint64])
+def test_toi_catalog_tess_epochs_use_shared_integer_reference(dtype):
+    import ast
+    from importlib import import_module
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from tdpy.astro import tess_bjd_reference
+    from tdpy.verbosity import print
+
+    main = import_module('pergamon.main')
+    source_path = Path(main.__file__)
+    print(f'Reading from {source_path}...')
+    tree = ast.parse(source_path.read_text(), filename=str(source_path))
+    assignments = [node for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                   and any(isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant)
+                           and target.slice.value == 'epocmtraplantess' for target in node.targets)]
+    assert len(assignments) == 1
+    epochs = np.array([2457000, 2458000, 2459000], dtype=dtype)  # [BJD day]
+    original = epochs.copy()
+    state = SimpleNamespace(dictpopl={'totl': {'epocmtracomp': [epochs]}})
+    assert main.tess_bjd_reference is tess_bjd_reference
+    shared = Mock(wraps=tess_bjd_reference)
+    namespace = {'gdat': state, 'strgelem': 'comp', 'tess_bjd_reference': shared}
+    exec(compile(ast.Module(body=assignments, type_ignores=[]), str(source_path), 'exec'), namespace)
+    actual = state.dictpopl['totl']['epocmtraplantess']
+    expected = epochs - 2457000
+    np.testing.assert_array_equal(actual, expected)
+    assert actual.dtype == expected.dtype
+    np.testing.assert_array_equal(epochs, original)
+    shared.assert_called_once_with()
+
+
+@pytest.mark.parametrize('dtype', [np.int64, np.float32, np.float64])
+def test_toi_depth_radius_ratio_reuses_tdpy(dtype):
+    import ast
+    from pathlib import Path
+    from unittest.mock import Mock
+    import pergamon.catalogs as catalogs
+    from tdpy.exoplanet import radius_ratio_from_transit_depth
+    from tdpy.verbosity import print
+
+    source = Path(catalogs.__file__)
+    print(f'Reading from {source}...')
+    tree = ast.parse(source.read_text(), filename=str(source))
+    call = next(node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name) and node.func.id == 'radius_ratio_from_transit_depth')
+    depth = np.array([0, 4, 25], dtype=dtype)
+    original = depth.copy()
+    assert catalogs.radius_ratio_from_transit_depth is radius_ratio_from_transit_depth
+    shared = Mock(wraps=radius_ratio_from_transit_depth)
+    result = eval(compile(ast.Expression(call), str(source), 'eval'),
+                  {'dicttoii': {'depttrancomp': [depth]}, 'radius_ratio_from_transit_depth': shared})
+    expected = np.sqrt(depth * 1e-3)
+    np.testing.assert_array_equal(result, expected)
+    assert result.dtype == expected.dtype
+    np.testing.assert_array_equal(depth, original)
+    shared.assert_called_once_with(depth, depth_scale=1e-3)
+
+
+def test_toi_catalog_tess_epoch_uses_tdpy():
+    import subprocess
+    import sys
+
+    code = '''
+import tdpy.astro
+import tdpy.util
+assert callable(tdpy.astro.tess_bjd_reference)
+from pergamon.main import tess_bjd_reference
+assert tess_bjd_reference() == 2457000
+assert type(tess_bjd_reference()) is int
+'''
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
 def test_tic_catalog_first_read_and_cached_read_have_identical_value_label_contract(monkeypatch, tmp_path):
     monkeypatch.setenv('PERGAMON_PATH', str(tmp_path))
     monkeypatch.delenv('EPHESOS_PATH', raising=False)

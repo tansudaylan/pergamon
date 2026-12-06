@@ -10,6 +10,8 @@ import numpy as np
 import scipy.interpolate
 
 from tdpy.util import summgene
+from tdpy.astro import tess_bjd_reference
+from tdpy.paths import local_second_timestamp
 import tdpy
 import ephesos
 import pergamon
@@ -365,7 +367,7 @@ def init( \
             setattr(gdat, attr, valu)
 
     # string for date and time
-    gdat.strgtimestmp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+    gdat.strgtimestmp = local_second_timestamp()
     if not hasattr(gdat, 'typeanls') or gdat.typeanls is None:
         gdat.typeanls = 'SyntheticPopulation'
    
@@ -502,7 +504,7 @@ def init( \
     
     ## plotting
     gdat.typefileplot = 'png'
-    gdat.timeoffs = 2457000.
+    gdat.timeoffs = float(tess_bjd_reference())
     gdat.boolanimtmpt = False
     
     if not gdat.booltarguser and not gdat.booltargsynt:

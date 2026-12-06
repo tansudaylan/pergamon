@@ -7,6 +7,382 @@ import pergamon
 from pergamon.main import retr_llik_corr
 
 
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+@pytest.mark.parametrize('angles', [[.1, .2, .4, .8], [.2, .2, .2], [.1, np.nan, .8]])
+def test_slope_summary_reuses_scalar_percentiles(dtype, angles):
+    import ast
+    from pathlib import Path
+    from unittest.mock import Mock
+    from tdpy.statistics import scalar_percentiles
+
+    module = importlib.import_module('pergamon.main')
+    source = Path(module.__file__)
+    print(f'Reading from {source}...')
+    tree = ast.parse(source.read_text(), filename=str(source))
+    names = {'postslop', 'medislop', 'lower_slop', 'lowrslop', 'upprslop', 'titl'}
+    assignments = [node for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                   and any(isinstance(target, ast.Name) and target.id in names for target in node.targets)
+                   or isinstance(node, ast.Assign) and any(
+                       isinstance(target, ast.Tuple) and any(isinstance(element, ast.Name)
+                           and element.id == 'lower_slop' for element in target.elts)
+                       for target in node.targets)]
+    assignments.sort(key=lambda node: node.lineno)
+    assert len(assignments) == 6
+    samples = np.column_stack((np.asarray(angles, dtype=dtype), np.zeros(len(angles), dtype=dtype)))
+    original = samples.copy()
+    shared = Mock(wraps=scalar_percentiles)
+    namespace = {'np': np, 'featpost': samples, 'listcoef': np.array([[.25]]),
+                 'n': 0, 'm': 0, 'scalar_percentiles': shared}
+    with np.errstate(invalid='ignore'):
+        postslop = -1. / np.tan(samples[:, 0])
+        median = np.median(postslop)
+        lower = np.median(postslop) - np.percentile(postslop, 16)
+        upper = np.percentile(postslop, 84) - np.median(postslop)
+        title = r'PCC = %.3g, Slope: %.3g $\substack{+%.2g \\ -%.2g}$' % (.25, median, upper, lower)
+        exec(compile(ast.Module(body=assignments, type_ignores=[]), str(source), 'exec'), namespace)
+    for key, expected in (('postslop', postslop), ('medislop', median),
+                          ('lowrslop', lower), ('upprslop', upper)):
+        np.testing.assert_equal(namespace[key], expected)
+        assert np.asarray(namespace[key]).dtype == np.asarray(expected).dtype
+    assert namespace['titl'] == title
+    np.testing.assert_equal(samples, original)
+    shared.assert_called_once()
+    np.testing.assert_equal(shared.call_args.args[0], postslop)
+    assert shared.call_args.args[1] == (16, 84)
+
+
+@pytest.mark.parametrize('dtype', [np.int16, np.float32, np.float64])
+@pytest.mark.parametrize('container', ['array', 'masked', 'series'])
+@pytest.mark.parametrize('empty', [False, True])
+def test_archived_correlation_reuses_ordered_product(dtype, container, empty, monkeypatch):
+    import sys
+    from pathlib import Path
+    from unittest.mock import Mock
+    import pandas as pd
+    from tdpy.statistics import sum_of_products
+
+    archive = Path(__file__).resolve().parents[1] / 'pergamon' / 'archive' / 'kartik_eli'
+    monkeypatch.syspath_prepend(str(archive))
+    monkeypatch.delitem(sys.modules, 'rahvar', raising=False)
+    monkeypatch.delitem(sys.modules, 'mock_light_curves', raising=False)
+    model = importlib.import_module('mock_light_curves')
+    first = np.array([1., 2., 4.], dtype=dtype)
+    second = np.array([2., 3., 5.], dtype=dtype)
+    if empty:
+        first, second = first[:0], second[:0]
+    if container == 'masked':
+        first = np.ma.array(first, mask=np.arange(first.size) == 1)
+    elif container == 'series':
+        first, second = pd.Series(first), pd.Series(second)
+    originals = first.copy(), second.copy()
+    expected = np.sum(first * second)
+    assert model.sum_of_products is sum_of_products
+    shared = Mock(wraps=sum_of_products)
+    monkeypatch.setattr(model, 'sum_of_products', shared)
+    actual = model.correlation(first, second)
+    np.testing.assert_equal(actual, expected)
+    assert type(actual) is type(expected) and np.asarray(actual).dtype == np.asarray(expected).dtype
+    if container == 'series':
+        pd.testing.assert_series_equal(first, originals[0])
+        pd.testing.assert_series_equal(second, originals[1])
+    else:
+        np.testing.assert_equal(first, originals[0])
+        np.testing.assert_equal(second, originals[1])
+    assert shared.call_count == 1 and shared.call_args.args[0] is first and shared.call_args.args[1] is second
+
+
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+@pytest.mark.parametrize('scalar', [False, True])
+def test_archived_rahvar_model_preserves_original_formula(dtype, scalar, monkeypatch):
+    import sys
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    archive = Path(__file__).resolve().parents[1] / 'pergamon' / 'archive' / 'kartik_eli'
+    monkeypatch.syspath_prepend(str(archive))
+    monkeypatch.delitem(sys.modules, 'rahvar', raising=False)
+    model = importlib.import_module('rahvar')
+    constant = Mock(wraps=model.gravitational_constant_au3_per_solar_mass_day2)
+    monkeypatch.setattr(model, 'gravitational_constant_au3_per_solar_mass_day2', constant)
+
+    time = dtype(.1) if scalar else np.array([-2.5, -.1, 0., .1, 2.5], dtype=dtype)
+    original = time.copy()
+    epoch, angle, mass, star_mass, axis = 0., 1.59989e-6, 8.5, .35, 17.
+    speed, gravity = 173.145, .000295913010
+    radius = (2 * mass * gravity) / speed**2
+    crossing = ((2 * axis) / speed) * np.sqrt(mass / (star_mass + mass)) * 1 / 24
+    impact = np.sqrt(angle * (axis / (2 * radius)))
+    separation = np.sqrt(impact**2 + ((time - epoch) / crossing)**2)
+    expected = (2 / np.pi) * ((1 + 1 / separation**2)
+                             * np.arcsin(1 / np.sqrt(1 + 1 / separation**2)) + 1 / separation)
+    actual = model.rahvar_main(time, epoch, angle, mass, star_mass, axis)
+    constant.assert_called_once_with()
+    np.testing.assert_array_equal(actual, expected)
+    assert type(actual) is type(expected)
+    assert np.asarray(actual).dtype == np.asarray(expected).dtype
+    np.testing.assert_array_equal(time, original)
+
+
+def test_archived_rahvar_import_supports_light_curve_caller(monkeypatch):
+    import math
+    import sys
+    from pathlib import Path
+    from unittest.mock import Mock
+    import matplotlib.pyplot as plt
+    from tdpy.exoplanet import semimajor_axis_from_gravitational_parameter
+
+    archive = Path(__file__).resolve().parents[1] / 'pergamon' / 'archive' / 'kartik_eli'
+    monkeypatch.syspath_prepend(str(archive))
+    monkeypatch.delitem(sys.modules, 'rahvar', raising=False)
+    monkeypatch.delitem(sys.modules, 'mock_light_curves', raising=False)
+    monkeypatch.setattr(plt, 'show', lambda: pytest.fail('Import unexpectedly displayed a figure'))
+    model = importlib.import_module('rahvar')
+    caller = importlib.import_module('mock_light_curves')
+    assert caller.rahvar is model
+    assert np.isfinite(model.rahvar_main(.1, 0., 1.59989e-6, 8.5, .35, 17.))
+    gravity = model.gravitational_constant_au3_per_solar_mass_day2()
+    assert gravity == 0.000295913010 and type(gravity) is float
+    shared = Mock(wraps=model.gravitational_constant_au3_per_solar_mass_day2)
+    monkeypatch.setattr(model, 'gravitational_constant_au3_per_solar_mass_day2', shared)
+    assert caller.semimajor_axis_from_gravitational_parameter is semimajor_axis_from_gravitational_parameter
+    shared_axis = Mock(wraps=semimajor_axis_from_gravitational_parameter)
+    monkeypatch.setattr(caller, 'semimajor_axis_from_gravitational_parameter', shared_axis)
+    period, inclination, mass, star, radius, density = 10., .5, 8.5, .35, .8, 1.4
+    expected = (
+        .0189 * math.sin(inclination)**2 * period**(-2) * (1 / density) * (1 / (1 + star / mass)),
+        .0028 * math.sin(inclination) * period**(-1/3) * (mass + star)**(-2/3) * mass,
+        7.15 * 10**(-5) * radius**(-2) * period**(2/3) * mass * (mass + star)**(1/3),
+        .075 * math.pi/4 * period**(1/3) * (mass + star)**(-1/3) * radius,
+        (0.000295913010 * period**2 * (mass + star) / (4 * np.pi**2))**(1/3),
+    )
+    actual = caller.get_amplitudes(period, inclination, mass, star, radius, density)
+    np.testing.assert_array_equal(actual, expected)
+    shared.assert_called_once_with()
+    shared_axis.assert_called_once_with(gravity, period, parameter_factors=(mass + star,))
+
+
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+def test_archived_light_curve_axis_preserves_kepler_arithmetic(dtype, monkeypatch):
+    import sys
+    from pathlib import Path
+
+    archive = Path(__file__).resolve().parents[1] / 'pergamon' / 'archive' / 'kartik_eli'
+    monkeypatch.syspath_prepend(str(archive))
+    monkeypatch.delitem(sys.modules, 'rahvar', raising=False)
+    monkeypatch.delitem(sys.modules, 'mock_light_curves', raising=False)
+    caller = importlib.import_module('mock_light_curves')
+    period, mass, star = dtype(10.), dtype(8.5), dtype(.35)
+    gravity = caller.rahvar.gravitational_constant_au3_per_solar_mass_day2()
+    expected = (gravity * period**2 * (mass + star) / (4 * np.pi**2))**(1/3)
+    actual = caller.get_amplitudes(period, dtype(.5), mass, M_S=star)[-1]
+    np.testing.assert_equal(actual, expected)
+    assert type(actual) is type(expected)
+
+
+def test_archived_rahvar_comparison_uses_shared_model(monkeypatch):
+    import runpy
+    import sys
+    from pathlib import Path
+    from unittest.mock import Mock
+    import matplotlib.pyplot as plt
+    from tdpy import exoplanet
+
+    archive = Path(__file__).resolve().parents[1] / 'pergamon' / 'archive' / 'kartik_eli'
+    monkeypatch.syspath_prepend(str(archive))
+    monkeypatch.delitem(sys.modules, 'rahvar', raising=False)
+    model = importlib.import_module('rahvar')
+    original_constant = model.gravitational_constant_au3_per_solar_mass_day2
+    calls = []
+
+    def constant():
+        calls.append(None)
+        return original_constant()
+
+    monkeypatch.setattr(model, 'gravitational_constant_au3_per_solar_mass_day2', constant)
+    shared_period = Mock(wraps=exoplanet.orbital_period_from_gravitational_parameter)
+    monkeypatch.setattr(exoplanet, 'orbital_period_from_gravitational_parameter', shared_period)
+    show = Mock()
+    monkeypatch.setattr(plt, 'show', show)
+    try:
+        print(f'Reading from {archive / "util.py"}...')
+        result = runpy.run_path(str(archive / 'util.py'))
+        assert result['rahvar_main'] is model.rahvar_main
+        assert result['gravitational_constant_au3_per_solar_mass_day2'] is constant
+        assert len(calls) == 100001
+        expected_periods = (2 * np.pi) * np.sqrt(result['orbradius_vals']**3 / (2 * 0.000295913010))
+        np.testing.assert_array_equal(result['orbperiod_vals'], expected_periods)
+        shared_period.assert_called_once()
+        np.testing.assert_array_equal(shared_period.call_args.args[0], result['orbradius_vals'])
+        assert shared_period.call_args.args[1] == 2 * 0.000295913010
+        assert shared_period.call_args.kwargs == {'factor_outside_root': True}
+        indices = np.array([0, 1000, 49999, 50000, 99000, 99999])
+        expected = model.rahvar_main(result['t_vals1'][indices], result['t_02'], result['φ'],
+                                     result['M'], result['m_star'], result['a'])
+        np.testing.assert_array_equal(result['amp_vals1'][indices], expected)
+        show.assert_called_once_with()
+    finally:
+        plt.close('all')
+
+
+def test_archived_rahvar_standalone_example_uses_documented_values(monkeypatch):
+    import runpy
+    from pathlib import Path
+    from unittest.mock import Mock
+    import matplotlib.pyplot as plt
+
+    source = Path(__file__).resolve().parents[1] / 'pergamon' / 'archive' / 'kartik_eli' / 'rahvar.py'
+    show = Mock()
+    monkeypatch.setattr(plt, 'show', show)
+    try:
+        print(f'Reading from {source}...')
+        result = runpy.run_path(str(source), run_name='__main__')
+        assert (result['t_0'], result['φ'], result['M'], result['m_star'], result['a']) == (
+            0., 1.59989e-6, 8.5, .35, 17,
+        )
+        assert result['amp_vals'].shape == (100000,)
+        assert np.isfinite(result['amp_vals']).all()
+        show.assert_called_once_with()
+    finally:
+        plt.close('all')
+
+
+def test_archived_light_curve_reuses_orbital_variations_without_changing_random_draws(monkeypatch):
+    import math
+    import sys
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    archive = Path(__file__).resolve().parents[1] / 'pergamon' / 'archive' / 'kartik_eli'
+    monkeypatch.syspath_prepend(str(archive))
+    monkeypatch.delitem(sys.modules, 'rahvar', raising=False)
+    monkeypatch.delitem(sys.modules, 'mock_light_curves', raising=False)
+    model = importlib.import_module('mock_light_curves')
+    helper = model.orbital_variation_components
+    def original(time, period, ellipsoidal_amplitude, beaming_amplitude):
+        return (-ellipsoidal_amplitude * math.cos(4 * math.pi * time / period),
+                beaming_amplitude * math.sin(2 * math.pi * time / period))
+
+    parameters = dict(P=10., i=.5, M_BH=8.5, M_S=.35, R_S=.8, rho_S=1.4, std=.001)
+    state = np.random.get_state()
+    try:
+        np.random.seed(42)
+        monkeypatch.setattr(model, 'orbital_variation_components', original)
+        expected = model.generate_light_curve(**parameters)
+        expected_next = np.random.random()
+        np.random.seed(42)
+        shared = Mock(wraps=helper)
+        monkeypatch.setattr(model, 'orbital_variation_components', shared)
+        actual = model.generate_light_curve(**parameters)
+        actual_next = np.random.random()
+    finally:
+        np.random.set_state(state)
+    for observed, reference in zip(actual, expected):
+        np.testing.assert_array_equal(observed, reference)
+    assert actual_next == expected_next
+    assert shared.call_count == 19440
+
+
+def test_archived_light_curve_uses_supplied_stellar_parameters(monkeypatch):
+    import math
+    import sys
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    archive = Path(__file__).resolve().parents[1] / 'pergamon' / 'archive' / 'kartik_eli'
+    monkeypatch.syspath_prepend(str(archive))
+    monkeypatch.delitem(sys.modules, 'rahvar', raising=False)
+    monkeypatch.delitem(sys.modules, 'mock_light_curves', raising=False)
+    model = importlib.import_module('mock_light_curves')
+    parameters = dict(P=10., i=.5, M_BH=8.5, M_S=.35, R_S=.8, rho_S=1.4, std=0.)
+    ellipsoidal, beaming, _, _, semimajor_axis = model.get_amplitudes(10., .5, 8.5, .35, .8, 1.4)
+    amplitudes = Mock(wraps=model.get_amplitudes)
+    lensing = Mock(wraps=model.rahvar.rahvar_main)
+    monkeypatch.setattr(model, 'get_amplitudes', amplitudes)
+    monkeypatch.setattr(model.rahvar, 'rahvar_main', lensing)
+    state = np.random.get_state()
+    try:
+        np.random.seed(42)
+        signal, ellipsoidal_curve, beaming_curve, lensing_curve = model.generate_light_curve(**parameters)
+    finally:
+        np.random.set_state(state)
+    amplitudes.assert_called_once_with(10., .5, 8.5, M_S=.35, R_S=.8, rho_S=1.4)
+    assert lensing.call_count == 19440
+    for call in (lensing.call_args_list[0], lensing.call_args_list[-1]):
+        assert call.args[2:] == (.5, 8.5, .35, semimajor_axis)
+    times = []
+    time = 0
+    for _ in range(19440):
+        times.append(time)
+        time += 27 / 19440
+    expected_ellipsoidal = np.array([-ellipsoidal * math.cos(4 * math.pi * value / 10.) for value in times]) + 1
+    expected_beaming = np.array([beaming * math.sin(2 * math.pi * value / 10.) for value in times]) + 1
+    np.testing.assert_array_equal(ellipsoidal_curve, expected_ellipsoidal)
+    np.testing.assert_array_equal(beaming_curve, expected_beaming)
+    flattened = model.flatten(signal, 10., .5, 8.5, M_S=.35, R_S=.8, rho_S=1.4)
+    np.testing.assert_allclose(flattened, lensing_curve, rtol=0., atol=3e-16)
+
+
+def test_archived_light_curve_default_parameters_preserve_previous_outputs(monkeypatch):
+    import sys
+    from pathlib import Path
+
+    archive = Path(__file__).resolve().parents[1] / 'pergamon' / 'archive' / 'kartik_eli'
+    monkeypatch.syspath_prepend(str(archive))
+    monkeypatch.delitem(sys.modules, 'rahvar', raising=False)
+    monkeypatch.delitem(sys.modules, 'mock_light_curves', raising=False)
+    model = importlib.import_module('mock_light_curves')
+    amplitude = model.get_amplitudes
+    def previous(period, inclination, mass, **kwargs):
+        return amplitude(period, inclination, mass, M_S=1, R_S=1, rho_S=1.41)
+
+    state = np.random.get_state()
+    try:
+        np.random.seed(42)
+        monkeypatch.setattr(model, 'get_amplitudes', previous)
+        expected = model.generate_light_curve(10., .5, 8.5)
+        expected_next = np.random.random()
+        np.random.seed(42)
+        monkeypatch.setattr(model, 'get_amplitudes', amplitude)
+        actual = model.generate_light_curve(10., .5, 8.5)
+        actual_next = np.random.random()
+    finally:
+        np.random.set_state(state)
+    for observed, reference in zip(actual, expected):
+        np.testing.assert_array_equal(observed, reference)
+    assert actual_next == expected_next
+
+
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+def test_archived_flatten_reuses_orbital_variations(dtype, monkeypatch):
+    import math
+    import sys
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    archive = Path(__file__).resolve().parents[1] / 'pergamon' / 'archive' / 'kartik_eli'
+    monkeypatch.syspath_prepend(str(archive))
+    monkeypatch.delitem(sys.modules, 'rahvar', raising=False)
+    monkeypatch.delitem(sys.modules, 'mock_light_curves', raising=False)
+    model = importlib.import_module('mock_light_curves')
+    values = np.linspace(.9, 1.1, 17, dtype=dtype)
+    original = values.copy()
+    parameters = dict(P=10., i=.5, M_BH=8.5, M_S=.35, R_S=.8, rho_S=1.4, num_days=27)
+    ellipsoidal, beaming, _, _, _ = model.get_amplitudes(10., .5, 8.5, .35, .8, 1.4)
+    expected = values.copy()
+    time = 0
+    for index in range(len(values)):
+        variation = -ellipsoidal * math.cos(4 * math.pi * time / 10.) + beaming * math.sin(2 * math.pi * time / 10.)
+        expected[index] -= variation
+        time += 27 / len(values)
+    shared = Mock(wraps=model.orbital_variation_components)
+    monkeypatch.setattr(model, 'orbital_variation_components', shared)
+    actual = model.flatten(values, **parameters)
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(values, original)
+    assert actual.dtype == expected.dtype
+    assert shared.call_count == len(values)
+
+
 def test_correlation_likelihood_normalizes_uncertain_data():
     state = SimpleNamespace(
         tempfrst=np.array([0., 1.]), tempseco=np.zeros(2),
@@ -150,6 +526,33 @@ def test_occurrence_rate_accounts_for_inverted_control_false_alarms():
         for rate in rate_grid
     ])
     np.testing.assert_allclose(grid_likelihood, scalar_likelihood)
+
+
+@pytest.mark.parametrize('bad_position', [None, 0, 1])
+@pytest.mark.parametrize('invalid_kind', ['masked', 'complex'])
+def test_detection_performance_reuses_shared_validation(bad_position, invalid_kind, monkeypatch):
+    from unittest.mock import Mock
+    from tdpy.numerics import has_masked_or_complex_values
+    import pergamon.occurrence as occurrence
+
+    values = [np.array([1., 1., 0., 0.]), np.array([1., 0., 1., 0.])]
+    if bad_position is not None:
+        values[bad_position] = (np.ma.array(values[bad_position], mask=[False, True, False, False])
+                                if invalid_kind == 'masked' else values[bad_position].astype(complex))
+    shared = Mock(wraps=has_masked_or_complex_values)
+    if bad_position is None:
+        monkeypatch.setattr(occurrence, 'has_masked_or_complex_values',
+                            lambda value: np.ma.is_masked(value) or np.iscomplexobj(value))
+        expected = occurrence.estimate_detection_performance(*values)
+        monkeypatch.setattr(occurrence, 'has_masked_or_complex_values', shared)
+        assert occurrence.estimate_detection_performance(*values) == expected
+    else:
+        monkeypatch.setattr(occurrence, 'has_masked_or_complex_values', shared)
+        with pytest.raises(ValueError, match='classification labels must be unmasked real values'):
+            occurrence.estimate_detection_performance(*values)
+    checked = values if bad_position is None else values[:bad_position + 1]
+    assert len(shared.call_args_list) == len(checked)
+    assert all(call.args[0] is value for call, value in zip(shared.call_args_list, checked))
 
 
 def test_simulated_classification_corrects_occurrence_for_recovery_and_false_alarms():

@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping
 import numpy as np
 from scipy.optimize import minimize_scalar
 from scipy.special import xlogy
+from tdpy.numerics import has_masked_or_complex_values
 
 
 def _validate_survey(detected, detection_efficiency, false_positive_probability=0.0):
@@ -98,7 +99,7 @@ def estimate_detection_performance(true_labels, recovered_labels) -> dict[str, f
     so all three metrics are defined.
     """
 
-    if any(np.ma.is_masked(value) or np.iscomplexobj(value)
+    if any(has_masked_or_complex_values(value)
            for value in (true_labels, recovered_labels)):
         raise ValueError("classification labels must be unmasked real values")
     try:

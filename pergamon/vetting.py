@@ -5,6 +5,7 @@ import os
 
 import numpy as np
 import tdpy
+from tdpy.paths import local_second_timestamp
 from tdpy.verbosity import print
 
 from .paths import get_data_path, get_repository_path, get_visuals_path
@@ -49,7 +50,7 @@ def run_candidate_vetting(
 ):
     """Run candidate classification without inferring completeness or occurrence."""
 
-    print('Candidate vetting initialized at %s...' % datetime.datetime.now().strftime('%Y%m%d_%H%M%S'))
+    print('Candidate vetting initialized at %s...' % local_second_timestamp())
     if dictinpt is not None and dicttroiinpt is not None:
         raise ValueError('Supply only one of dictinpt and dicttroiinpt.')
     if dicttroiinpt is not None:

@@ -71,6 +71,41 @@ def test_mass_drawn_population_preserves_mass_radius_density_relation(stellar_ra
     assert stars['densstar'][1] == 'g cm$^{-3}$'
 
 
+def test_seeded_population_inclination_preserves_values_and_random_state(monkeypatch):
+    from importlib import import_module
+    from unittest.mock import Mock
+    from tdpy.exoplanet import inclination_from_cosine
+
+    model = import_module('pergamon.population_synthesis')
+    assert model.inclination_from_cosine is inclination_from_cosine
+    options = dict(numbsyst=3, typesamporbtcomp='peripowr', minmpericomp=3.0,
+                   maxmpericomp=10.0, booltrancomp=True)
+    previous_state = np.random.get_state()
+    try:
+        monkeypatch.setattr(model, 'inclination_from_cosine',
+                            lambda values, *, scale_first: 180. / np.pi * np.arccos(values))
+        np.random.seed(42)
+        expected = retr_dictpoplstarcomp('PlanetarySystem', **options)
+        expected_state = np.random.get_state()
+        shared = Mock(wraps=inclination_from_cosine)
+        monkeypatch.setattr(model, 'inclination_from_cosine', shared)
+        np.random.seed(42)
+        actual = retr_dictpoplstarcomp('PlanetarySystem', **options)
+        actual_state = np.random.get_state()
+    finally:
+        np.random.set_state(previous_state)
+    expected_planets = expected['dictpopl']['comp']['compstar_SyntheticPopulation_All']
+    actual_planets = actual['dictpopl']['comp']['compstar_SyntheticPopulation_All']
+    for key in ('inclcomp', 'cosicomp', 'pericomp'):
+        np.testing.assert_array_equal(actual_planets[key][0], expected_planets[key][0])
+        assert actual_planets[key][1] == expected_planets[key][1]
+    assert actual_state[0] == expected_state[0]
+    np.testing.assert_array_equal(actual_state[1], expected_state[1])
+    assert actual_state[2:] == expected_state[2:]
+    assert shared.call_count > 0
+    assert all(call.kwargs == {'scale_first': True} for call in shared.call_args_list)
+
+
 def test_seeded_planet_population_preserves_verified_periods_and_units(monkeypatch):
     from unittest.mock import Mock
     import tdpy

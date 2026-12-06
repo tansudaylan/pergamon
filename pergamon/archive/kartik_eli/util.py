@@ -1,6 +1,8 @@
 import numpy as np
 import matplotlib.pyplot as plt
 import math
+from rahvar import gravitational_constant_au3_per_solar_mass_day2, rahvar_main
+from tdpy.exoplanet import orbital_period_from_gravitational_parameter
 #from astropy import constants
 
 '''
@@ -62,24 +64,6 @@ t_vals1 = np.linspace(-2.5, 2.5, 100000)
 
 amp_vals1 = np.zeros(100000)
 amp_vals2 = np.zeros(100000)
-
-def rahvar_main(t, t_0, φ, M, m_star, a):
-
-    c = 173.145 # (au/day)
-    G = 0.000295913010 # au * 1/solar mass * (au/day)^2
-    R_S = (2 * M * G)/(c ** 2) # au
-
-    # equation 17
-    t_E = ((2 * a)/c) * (np.sqrt(M/(m_star + M))) * 1/24
-    # equation 18
-    tao = (t - t_0)/t_E
-    u_0 = np.sqrt(φ * (a / ((2 * R_S))))
-    u_t = np.sqrt((u_0 ** 2) + (tao ** 2))
-
-    # equaiton 14
-    Amplitude = (2/np.pi) * ((1 + 1/(u_t ** 2)) * np.arcsin(1/(np.sqrt(1 + 1/(u_t ** 2)))) + 1/u_t)
-
-    return Amplitude
 
 t_02 = 0.0
 φ = 1.59989 * (10.0 ** (-6)) # radians
@@ -182,7 +166,8 @@ for element in orbradius_vals:
 
 #rahvar equation 22
 # Mstar = 1, M = 1
-orbperiod_vals = ((2 * np.pi) * np.sqrt((orbradius_vals ** 3) / (2 * 0.000295913010)))
+orbperiod_vals = orbital_period_from_gravitational_parameter(
+    orbradius_vals, 2 * gravitational_constant_au3_per_solar_mass_day2(), factor_outside_root=True)
 
 # orbperiod_vals = np.linspace(0.1, 100.0, 100000)
 plt.figure(6)

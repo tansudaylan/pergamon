@@ -34,8 +34,49 @@ def test_toi_dates_and_missing_mass_age_are_explicit():
                          "pl_radelim": [0, 0], "toi_created": ["2020-01-02", "2019-02-01"]})
     result = prepare_exoplanet_population(data, ["radius", "mass", "age"], source="toi")
     assert result["discovery_year"].tolist() == [2020, 2019]
+    assert result["discovery_date"].dt.strftime("%Y-%m-%d").tolist() == ["2020-01-02", "2019-02-01"]
     assert result["mass"].isna().all() and result["age"].isna().all()
     assert result.loc[0, "highlighted"]
+
+
+def test_toi_animation_reveals_individual_identification_dates(tmp_path):
+    import json
+    from PIL import Image
+
+    data = pd.DataFrame({"toi": ["1.01", "2.01", "3.01", "4.01"],
+                         "pl_rade": [1., 2., 3., 4.], "pl_radelim": [0, 0, 0, 0],
+                         "toi_created": ["2020-01-02", "2020-01-05", "2020-01-05", None]})
+    result = visualize_exoplanet_population(["radius"], data=data, source="toi",
+                                            output_directory=tmp_path, time_tag="20261129_120000")
+    manifest = json.loads(result["manifest"].read_text())
+    assert manifest["chronology"] == "TOI identification date"
+    assert manifest["dates"] == ["2020-01-01", "2020-01-02", "2020-01-05"]
+    assert manifest["undated_rows"] == 1
+    for view in result["views"]:
+        assert view["frame_counts"] == [0, 1, 3]
+        with Image.open(view["animation"]) as animation:
+            assert animation.n_frames == 3
+
+
+def test_toi_date_updates_keep_geometry_and_exclude_undated_rows():
+    import matplotlib.pyplot as plt
+
+    data = pd.DataFrame({"toi": ["1.01", "2.01", "3.01"], "pl_rade": [1., 2., 3.],
+                         "pl_radelim": [0, 0, 0],
+                         "toi_created": ["2020-01-02", "2020-01-05", None]})
+    population = prepare_exoplanet_population(data, ["radius"], source="toi")
+    geometry = {"radius": _feature_geometry(population, "radius", "linear", 5, FEATURES["radius"][2])}
+    figure, update, _ = _population_figure(population, ("radius",), geometry, "histogram", "toi", "white", 10)
+    axis = figure.axes[0]
+    limits = axis.get_xlim(), axis.get_ylim()
+    assert sum(rectangle.get_height() for rectangle in axis.patches) == 3
+    update(pd.Timestamp("2020-01-02", tz="UTC"))
+    assert sum(rectangle.get_height() for rectangle in axis.patches) == 1
+    update(pd.Timestamp("2020-01-05", tz="UTC"))
+    assert sum(rectangle.get_height() for rectangle in axis.patches) == 2
+    assert (axis.get_xlim(), axis.get_ylim()) == limits
+    assert any(text.get_text() == "TOI identification date 2020-01-05" for text in figure.texts)
+    plt.close(figure)
 
 
 def test_feature_selection_and_bad_identity():
@@ -64,15 +105,25 @@ def test_native_scatter_and_histograms_reveal_years_with_fixed_geometry(theme):
     figure.canvas.draw()
     axis = figure.axes[0]
     limits = axis.get_xlim(), axis.get_ylim()
+    assert axis.get_xlabel() == geometry['radius']['label']
+    assert axis.get_ylabel() == geometry['mass']['label']
+    assert figure.axes[1].get_ylabel() == geometry['age']['label']
+    color_limits = axis.collections[0].norm.vmin, axis.collections[0].norm.vmax
     update(2009)
     assert len(axis.collections[0].get_offsets()) == 0
     update(2010)
     assert len(axis.collections[0].get_offsets()) == 1
     assert len(axis.collections[1].get_offsets()) == 0
+    np.testing.assert_array_equal(axis.collections[0].get_offsets(), [[2., 5.]])
+    np.testing.assert_array_equal(axis.collections[0].get_array(), [2.])
+    np.testing.assert_array_equal(axis.collections[0].get_sizes(), [18.])
     update(2020)
     assert len(axis.collections[1].get_offsets()) == 1
+    np.testing.assert_array_equal(axis.collections[1].get_offsets(), [[1.6, 4.]])
+    np.testing.assert_array_equal(axis.collections[1].get_array(), [5.])
     assert axis.collections[1].get_sizes()[0] == pytest.approx(3 * 130)
     assert (axis.get_xlim(), axis.get_ylim()) == limits
+    assert (axis.collections[0].norm.vmin, axis.collections[0].norm.vmax) == color_limits
     plt.close(figure)
     figure, update, _ = _population_figure(population, ("radius",), geometry, "histogram", "nasa", theme, 10)
     update(2010)
@@ -113,6 +164,42 @@ def test_four_feature_export_counts_outputs_and_preserves_inputs(tmp_path):
         visualize_exoplanet_population(data=data, output_directory=tmp_path,
                                        time_tag="20261102_190000", bins=5)
     assert hashes == {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+
+
+def test_population_export_reuses_shared_generated_tag(tmp_path, monkeypatch):
+    from pathlib import Path
+    from unittest.mock import Mock
+    from pergamon import population_visualization
+    from tdpy.paths import utc_microsecond_timestamp
+
+    assert population_visualization.utc_microsecond_timestamp is utc_microsecond_timestamp
+    tag = "20261124_120102_000003"
+    shared_time = Mock(return_value=tag)
+    monkeypatch.setattr(population_visualization, "utc_microsecond_timestamp", shared_time)
+    result = visualize_exoplanet_population(["radius"], data=catalog(), output_directory=tmp_path,
+                                           animated=False, bins=4)
+    shared_time.assert_called_once_with()
+    assert tag in result["manifest"].name and tag in result["catalog"].name
+    assert all(tag in Path(view["static"]).name for view in result["views"])
+    with pytest.raises(FileExistsError):
+        visualize_exoplanet_population(["radius"], data=catalog(), output_directory=tmp_path,
+                                       animated=False, bins=4, time_tag=tag)
+    shared_time.assert_called_once_with()
+
+
+@pytest.mark.parametrize('suffix', [
+    'selected.csv', 'manifest.json', 'corner.png', 'corner_timeseries.gif',
+])
+def test_population_export_refuses_dangling_output_symlinks(tmp_path, suffix):
+    tag = '20261126_120000'
+    output = tmp_path / f'exoplanet_population_nasa_{tag}_{suffix}'
+    target = tmp_path / 'unrelated-target'
+    output.symlink_to(target.name)
+    with pytest.raises(FileExistsError, match='Refusing to overwrite'):
+        visualize_exoplanet_population(['radius'], data=catalog(), output_directory=tmp_path,
+                                       time_tag=tag, bins=4)
+    assert output.is_symlink() and not target.exists()
+    assert {path.name for path in tmp_path.iterdir()} == {output.name}
 
 
 def test_custom_features_support_more_than_four_dimensions(tmp_path):

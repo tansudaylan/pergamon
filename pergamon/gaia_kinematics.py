@@ -9,6 +9,8 @@ import pandas as pd
 from scipy.stats import spearmanr
 from astropy import units as u
 from astropy.coordinates import SkyCoord
+from tdpy.paths import utc_second_timestamp
+from tdpy.statistics import finite_pair_mask
 from tdpy.verbosity import print
 
 GAIA_TAP_URL = 'https://gea.esac.esa.int/tap-server/tap/sync'
@@ -201,7 +203,7 @@ def host_phase_space_rank_correlation(planets, planet_column, phase_space_column
     ].nunique(dropna=False)
     if (consistent > 1).any().any():
         raise ValueError('Planet rows for the same host contain conflicting Gaia measurements')
-    valid = (available & np.isfinite(values['host_value']) & np.isfinite(values['planet_value'])
+    valid = (available & finite_pair_mask(values['host_value'], values['planet_value'])
              & (values['planet_value'] > 0))
     hosts = values.loc[valid].groupby('gaia_source_id', sort=True).agg(
         planet_value=('planet_value', 'median'), host_value=('host_value', 'first'),
@@ -235,7 +237,7 @@ def plot_host_phase_space_rank_correlation(comparison, output_directory, typefil
 
     if typefileplot not in ('png', 'pdf') or typeplotback not in ('white', 'dark'):
         raise ValueError('Use png or pdf output and white or dark backgrounds')
-    tag = time_tag or datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')
+    tag = time_tag or utc_second_timestamp()
     if not re.fullmatch(r'\d{8}_\d{6}', tag):
         raise ValueError('time_tag must use YYYYMMDD_HHMMSS')
     datetime.strptime(tag, '%Y%m%d_%H%M%S')

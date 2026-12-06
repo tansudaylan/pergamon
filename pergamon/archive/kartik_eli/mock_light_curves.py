@@ -3,6 +3,8 @@ import numpy as np
 import matplotlib.pyplot as plt
 import scipy.signal 
 import rahvar
+from tdpy.exoplanet import semimajor_axis_from_gravitational_parameter
+from tdpy.statistics import sum_of_products
 
 def P_rng(low=1, high=27):
     logP = np.random.uniform(np.log(low),np.log(high))
@@ -22,18 +24,24 @@ def i_rng():
     return i
 
 def get_amplitudes(P, i, M_BH, M_S=1, R_S=1, rho_S=1.41):
-    G = 0.000295913010 # au * 1/solar mass * (au/day)^2
+    G = rahvar.gravitational_constant_au3_per_solar_mass_day2()  # [AU^3 M_sun^-1 day^-2]
     s_ev = .0189 * math.sin(i)**2 * P**(-2) * (1/rho_S) * (1/(1 + M_S/M_BH))                # unitless 
     s_beam = .0028 * math.sin(i) * P**(-1/3) * (M_BH + M_S)**(-2/3) * M_BH                  # unitless
-    a = (G * P**2 * (M_BH + M_S) / (4 * np.pi**2))**(1/3)  # au
+    a = semimajor_axis_from_gravitational_parameter(G, P, parameter_factors=(M_BH + M_S,))  # [AU]
     s_sl = 7.15*10**(-5) * R_S**(-2) * P**(2/3) * M_BH * (M_BH + M_S)**(1/3)                # unitless
     tau_sl = .075 * math.pi/4 * P**(1/3) * (M_BH + M_S)**(-1/3) * R_S                       # days
     return s_ev, s_beam, s_sl, tau_sl, a
 
+
+def orbital_variation_components(time, period, ellipsoidal_amplitude, beaming_amplitude):
+    """Return the archived ellipsoidal and beaming variations."""
+    return (-ellipsoidal_amplitude * math.cos(4 * math.pi * time / period),
+            beaming_amplitude * math.sin(2 * math.pi * time / period))
+
+
 def generate_light_curve(P, i, M_BH, M_S=1, R_S=1, rho_S=1.41, std=.00006):
     '''
-    Takes in various input parameters and generates a 1000 dimensional light curve
-    based on EV, SL and beam signals.
+    Generate 19440 samples over 27 days using EV, SL, and beaming signals.
 
     P: Orbital Period (days)
     M_BH: Black Hole Mass (solar masses)
@@ -42,10 +50,15 @@ def generate_light_curve(P, i, M_BH, M_S=1, R_S=1, rho_S=1.41, std=.00006):
     rho_S: Stellar Density (g/cm^3)
     i: orbital inclination (angle)
 
-    returns: size 1000 array containing the light curve
+    M_S and rho_S affect the orbital variations, and M_S also affects the
+    lensing separation. R_S affects the calculated analytic SL amplitude and
+    duration, but those quantities are not used in the returned light curve.
+    Earlier runs with non-default M_S or rho_S used fixed amplitude inputs.
+
+    returns: signal, EV + 1, Beam + 1, and SL arrays
     '''
     
-    s_ev, s_beam, s_sl, tau_sl, a = get_amplitudes(P, i, M_BH, M_S=1, R_S=1, rho_S=1.41)
+    s_ev, s_beam, s_sl, tau_sl, a = get_amplitudes(P, i, M_BH, M_S=M_S, R_S=R_S, rho_S=rho_S)
 
     # signal will represent 27 days
     num_bins = 19440    # 2 minute sampling period
@@ -63,8 +76,7 @@ def generate_light_curve(P, i, M_BH, M_S=1, R_S=1, rho_S=1.41, std=.00006):
         t0 += P
         
     for j in range(num_bins):
-        ev =  -s_ev * math.cos(4*math.pi*t/P)
-        beam = s_beam * math.sin(2*math.pi*t/P)
+        ev, beam = orbital_variation_components(t, P, s_ev, s_beam)
         closest_t0 = 0
         difference = t 
         for t0 in t0s:
@@ -273,7 +285,7 @@ def correlation(signal_1, signal_2):
 #     
 #     return np.sum(norm_signal_1 * norm_signal_2)
 # =============================================================================
-    return np.sum(signal_1 * signal_2)
+    return sum_of_products(signal_1, signal_2)
     
 
 def flatten(lc, P, i, M_BH, M_S=1, R_S=1, rho_S=1.41, num_days=27):
@@ -290,15 +302,14 @@ def flatten(lc, P, i, M_BH, M_S=1, R_S=1, rho_S=1.41, num_days=27):
     returns: np array, flattened light curve
     '''
     
-    s_ev, s_beam, s_sl, tau_sl = get_amplitudes(P, i, M_BH, M_S, R_S, rho_S)
+    s_ev, s_beam, _, _, _ = get_amplitudes(P, i, M_BH, M_S, R_S, rho_S)
     flattened_lc = lc.copy()
     num_bins = len(lc)    # 2 minute sampling period
     bin_size = num_days/num_bins
     t = 0
     
     for j in range(num_bins):
-        ev =  -s_ev * math.cos(4*math.pi*t/P)
-        beam = s_beam * math.sin(2*math.pi*t/P)
+        ev, beam = orbital_variation_components(t, P, s_ev, s_beam)
         flattened_lc[j] -= ev + beam
         t += bin_size
         
